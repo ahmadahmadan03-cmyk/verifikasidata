@@ -1,0 +1,2727 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sistem Verifikasi Data PTK Non-ASN</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          },
+          colors: {
+            dinas: {
+              900: '#0b2545',
+              800: '#13315c',
+              700: '#134074',
+              600: '#1d5b96',
+            },
+            tealgov: {
+              700: '#0f766e',
+              600: '#0d9488',
+              500: '#14b8a6',
+              50: '#f0fdfa',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }
+    .custom-scrollbar::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-track {
+      background: #f1f5f9;
+      border-radius: 9999px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in {
+      animation: fadeIn 0.22s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-teal-600 selection:text-white">
+  <!-- Toast Container -->
+  <div id="toast-container" class="fixed top-4 right-4 z-[90] flex flex-col gap-2 max-w-sm w-full px-3 sm:px-0 pointer-events-none"></div>
+
+  <!-- Global Loading Overlay -->
+  <div id="loading-overlay" class="fixed inset-0 z-[85] hidden items-center justify-center bg-slate-950/45 backdrop-blur-xs">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 px-6 py-4 flex items-center gap-3.5">
+      <div class="w-5 h-5 rounded-full border-2 border-teal-700 border-t-transparent animate-spin"></div>
+      <span id="loading-text" class="text-sm font-semibold text-slate-800">Memproses data ke server...</span>
+    </div>
+  </div>
+
+  <!-- Main App Root -->
+  <div id="app" class="min-h-screen flex flex-col"></div>
+
+  <!-- Modal Container -->
+  <div id="modal-root" class="fixed inset-0 z-[70] hidden items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto">
+    <div id="modal-panel" class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-fade-in"></div>
+  </div>
+
+  <script>
+    /**
+     * =========================================================================
+     * SISTEM VERIFIKASI DATA PTK NON-ASN (PRODUCTION - TURSO + VERCEL API)
+     * =========================================================================
+     */
+    const API_BASE = '/api/index';
+    const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+    const ALLOWED_FILE_MIMES = ['application/pdf', 'image/jpeg', 'image/png'];
+
+    const appState = {
+      initialized: false,
+      session: {
+        isAuthenticated: false,
+        role: null,
+        userName: '',
+        schoolId: null,
+        activeTab: 'dashboard'
+      },
+      settings: {
+        dinasName: 'Dinas Pendidikan',
+        announcement: 'Memuat pengumuman resmi...',
+        deadline: '',
+        updatedAt: '-'
+      },
+      schools: [],
+      ptkList: [],
+      activityLogs: [],
+      ui: {
+        loginRoleTab: 'sekolah',
+        searchDinas: '',
+        searchSchoolPtk: '',
+        statusFilterSchoolPtk: 'ALL',
+        exportSchoolFilter: 'ALL',
+        exportStatusFilter: 'ALL'
+      }
+    };
+
+    /**
+     * =========================================================================
+     * API CLIENT & HELPERS
+     * =========================================================================
+     */
+    function setLoading(show, text = 'Memproses data ke server...') {
+      const overlay = document.getElementById('loading-overlay');
+      const label = document.getElementById('loading-text');
+      if (!overlay) return;
+      if (label) label.textContent = text;
+      if (show) {
+        overlay.classList.remove('hidden');
+        overlay.classList.add('flex');
+      } else {
+        overlay.classList.add('hidden');
+        overlay.classList.remove('flex');
+      }
+    }
+
+    async function apiCall(action, method = 'GET', body = null) {
+      const options = {
+        method,
+        credentials: 'same-origin',
+        headers: {}
+      };
+      if (body !== null) {
+        options.headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+      }
+
+      const res = await fetch(`${API_BASE}?action=${encodeURIComponent(action)}`, options);
+      let data = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = { ok: false, error: 'Respon server tidak valid.' };
+      }
+
+      if (res.status === 401 && action !== 'login' && action !== 'bootstrap') {
+        appState.session.isAuthenticated = false;
+        appState.session.role = null;
+        appState.session.schoolId = null;
+        render();
+        throw new Error(data.error || 'Sesi berakhir. Silakan login kembali.');
+      }
+
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `Permintaan gagal (HTTP ${res.status}).`);
+      }
+
+      return data;
+    }
+
+    async function refreshData(showIndicator = false) {
+      if (showIndicator) setLoading(true, 'Menyinkronkan data dari Turso...');
+      try {
+        const data = await apiCall('bootstrap', 'GET');
+        const prevTab = appState.session.activeTab || 'dashboard';
+        appState.session = {
+          ...data.session,
+          activeTab: prevTab
+        };
+        appState.settings = data.settings || appState.settings;
+        appState.schools = data.schools || [];
+        appState.ptkList = data.ptkList || [];
+        appState.activityLogs = data.activityLogs || [];
+        return true;
+      } catch {
+        appState.session = {
+          isAuthenticated: false,
+          role: null,
+          userName: '',
+          schoolId: null,
+          activeTab: 'dashboard'
+        };
+        appState.schools = [];
+        appState.ptkList = [];
+        appState.activityLogs = [];
+        return false;
+      } finally {
+        if (showIndicator) setLoading(false);
+      }
+    }
+
+    async function loadPublicInfo() {
+      try {
+        const data = await apiCall('public_info', 'GET');
+        if (data.settings) {
+          appState.settings = data.settings;
+        }
+      } catch (err) {
+        console.error('Gagal memuat info publik:', err);
+      }
+    }
+
+    async function initApp() {
+      setLoading(true, 'Memuat sistem...');
+      const loggedIn = await refreshData(false);
+      if (!loggedIn) {
+        await loadPublicInfo();
+      }
+      appState.initialized = true;
+      setLoading(false);
+      render();
+    }
+
+    function readFileAsUploadPayload(file) {
+      return new Promise((resolve, reject) => {
+        if (!file) {
+          reject(new Error('File belum dipilih.'));
+          return;
+        }
+        if (!ALLOWED_FILE_MIMES.includes(file.type)) {
+          reject(new Error('Format file hanya boleh PDF, JPG, atau PNG.'));
+          return;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          reject(new Error('Ukuran file maksimal 2 MB. Kompres dokumen terlebih dahulu.'));
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          resolve({
+            fileName: file.name,
+            mimeType: file.type,
+            base64Data: String(reader.result || '')
+          });
+        };
+        reader.onerror = () => reject(new Error('Gagal membaca file dari perangkat.'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function downloadStoredDocument(docId) {
+      if (!docId) {
+        showToast('Dokumen belum tersedia di server.', 'warning');
+        return;
+      }
+      window.open(`${API_BASE}?action=download_document&id=${encodeURIComponent(docId)}`, '_blank', 'noopener');
+    }
+
+    function showToast(message, type = 'success') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+
+      const styles = {
+        success: 'bg-emerald-900 text-emerald-50 border-emerald-700',
+        error: 'bg-rose-900 text-rose-50 border-rose-700',
+        warning: 'bg-amber-900 text-amber-50 border-amber-700',
+        info: 'bg-slate-900 text-slate-50 border-slate-700'
+      };
+
+      const icons = {
+        success: '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>',
+        error: '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>',
+        warning: '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>',
+        info: '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>'
+      };
+
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto flex items-start gap-3 px-4 py-3 rounded-xl border shadow-xl text-sm font-medium animate-fade-in ${styles[type] || styles.info}`;
+      toast.innerHTML = `
+        <svg class="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">${icons[type] || icons.info}</svg>
+        <div class="flex-1 leading-snug">${escapeHtml(message)}</div>
+        <button type="button" class="opacity-70 hover:opacity-100 text-xs font-bold px-1" aria-label="Tutup">✕</button>
+      `;
+
+      const removeToast = () => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-4px)';
+        toast.style.transition = 'all 0.2s ease';
+        setTimeout(() => toast.remove(), 200);
+      };
+
+      toast.querySelector('button').addEventListener('click', removeToast);
+      container.appendChild(toast);
+      setTimeout(removeToast, 4500);
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function parseDeadlineWib(isoStr) {
+      if (!isoStr) return null;
+      const date = new Date(`${isoStr}:00+07:00`);
+      return isNaN(date.getTime()) ? null : date;
+    }
+
+    function formatDeadline(isoStr) {
+      const date = parseDeadlineWib(isoStr);
+      if (!date) return 'Belum ditetapkan';
+      return (
+        date.toLocaleDateString('id-ID', {
+          timeZone: 'Asia/Jakarta',
+          weekday: 'long',
+          day: '2-digit',
+          month: 'long',
+          year: 'numeric'
+        }) +
+        ' pukul ' +
+        date
+          .toLocaleTimeString('id-ID', {
+            timeZone: 'Asia/Jakarta',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+          })
+          .replace('.', ':') +
+        ' WIB'
+      );
+    }
+
+    function getDeadlineStatus(isoStr) {
+      const date = parseDeadlineWib(isoStr);
+      if (!date) return { label: 'Tanpa Batas Waktu', expired: false, badgeClass: 'bg-slate-100 text-slate-700' };
+      const diffMs = date.getTime() - Date.now();
+      if (diffMs < 0) {
+        return {
+          label: 'Batas Waktu Telah Berakhir',
+          expired: true,
+          badgeClass: 'bg-rose-100 text-rose-800 border border-rose-200'
+        };
+      }
+      const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+      const hours = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+      if (days === 0) {
+        return {
+          label: `Sisa ${hours} jam lagi`,
+          expired: false,
+          badgeClass: 'bg-amber-100 text-amber-800 border border-amber-200'
+        };
+      }
+      return {
+        label: `Sisa ${days} hari ${hours} jam`,
+        expired: false,
+        badgeClass: 'bg-teal-50 text-teal-800 border border-teal-200'
+      };
+    }
+
+    function getSchoolById(schoolId) {
+      return appState.schools.find((s) => s.id === schoolId) || null;
+    }
+
+    function getSchoolMetrics(schoolId) {
+      const items = appState.ptkList.filter((p) => p.schoolId === schoolId);
+      const total = items.length;
+      const verified = items.filter((p) => p.verifiedBySchool).length;
+      const aktif = items.filter((p) => p.status === 'Aktif').length;
+      const tidakAktif = items.filter((p) => p.status === 'Tidak Aktif').length;
+      const mengundurkanDiri = items.filter((p) => p.status === 'Mengundurkan Diri').length;
+      const progress = total === 0 ? 0 : Math.round((verified / total) * 100);
+      return { total, verified, aktif, tidakAktif, mengundurkanDiri, progress };
+    }
+
+    function getSubmissionBadge(status) {
+      switch (status) {
+        case 'approved':
+          return '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200"><span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>Disetujui / Sesuai</span>';
+        case 'submitted':
+          return '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-800 border border-sky-200"><span class="w-1.5 h-1.5 rounded-full bg-sky-600"></span>Menunggu Persetujuan Dinas</span>';
+        case 'revision':
+          return '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-200"><span class="w-1.5 h-1.5 rounded-full bg-amber-600"></span>Perlu Revisi</span>';
+        default:
+          return '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200"><span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>Belum Dikirim / Draft</span>';
+      }
+    }
+
+    function getPtkStatusBadge(status) {
+      switch (status) {
+        case 'Aktif':
+          return '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Aktif</span>';
+        case 'Tidak Aktif':
+          return '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Tidak Aktif</span>';
+        case 'Mengundurkan Diri':
+          return '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800">Mengundurkan Diri</span>';
+        default:
+          return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">${escapeHtml(status)}</span>`;
+      }
+    }
+
+    /**
+     * =========================================================================
+     * CSV / EXCEL EXPORT & PARSING UTILITIES
+     * =========================================================================
+     */
+    function triggerDownloadFile(filename, content, mimeType = 'text/csv;charset=utf-8;') {
+      const BOM = '\uFEFF';
+      const blob = new Blob([BOM + content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    function csvEscape(val) {
+      const s = String(val ?? '');
+      if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+      return s;
+    }
+
+    function exportVerifiedPtkExcel(schoolFilter = 'ALL', statusFilter = 'ALL') {
+      const rows = appState.ptkList.filter((ptk) => {
+        if (!ptk.verifiedBySchool) return false;
+        if (schoolFilter !== 'ALL' && ptk.schoolId !== schoolFilter) return false;
+        if (statusFilter !== 'ALL' && ptk.status !== statusFilter) return false;
+        return true;
+      });
+
+      if (rows.length === 0) {
+        showToast('Tidak ada data PTK terverifikasi yang sesuai dengan filter untuk diunduh.', 'warning');
+        return;
+      }
+
+      const headers = [
+        'No',
+        'NPSN',
+        'Nama Sekolah',
+        'Jenjang',
+        'NIK',
+        'NUPTK',
+        'Nama PTK Non-ASN',
+        'Jabatan',
+        'Status Keaktifan',
+        'Keterangan',
+        'Surat Pengunduran Diri',
+        'Status Persetujuan Dinas',
+        'Waktu Verifikasi Sekolah'
+      ];
+
+      const csvLines = [headers.map(csvEscape).join(',')];
+      rows.forEach((ptk, idx) => {
+        const sch = getSchoolById(ptk.schoolId);
+        const approvalLabel =
+          sch?.submissionStatus === 'approved'
+            ? 'Disetujui / Sesuai'
+            : sch?.submissionStatus === 'submitted'
+            ? 'Menunggu Persetujuan Dinas'
+            : sch?.submissionStatus === 'revision'
+            ? 'Perlu Revisi'
+            : 'Belum Dikirim ke Dinas';
+
+        csvLines.push(
+          [
+            idx + 1,
+            sch?.npsn || '-',
+            sch?.name || '-',
+            sch?.jenjang || '-',
+            `'${ptk.nik}`,
+            ptk.nuptk ? `'${ptk.nuptk}` : '-',
+            ptk.name,
+            ptk.position,
+            ptk.status,
+            ptk.notes || '-',
+            ptk.resignationLetter || '-',
+            approvalLabel,
+            ptk.updatedAt || '-'
+          ]
+            .map(csvEscape)
+            .join(',')
+        );
+      });
+
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerDownloadFile(`Rekap_PTK_Non_ASN_Terverifikasi_${stamp}.csv`, csvLines.join('\n'));
+      showToast(`Berhasil mengunduh ${rows.length} data PTK Non-ASN terverifikasi.`, 'success');
+    }
+
+    function downloadSchoolAccountTemplate() {
+      const template = [
+        ['NPSN', 'Nama Sekolah', 'Jenjang', 'Kecamatan', 'Kepala Sekolah', 'Username', 'Password'].map(csvEscape).join(','),
+        ['20604601', 'SDN 2 Jawilan', 'SD', 'Jawilan', 'H. Maman Suherman, S.Pd.', 'sdn2jawilan', 'Sekolah@2026'].map(csvEscape).join(','),
+        ['20604709', 'SMPN 1 Cikande', 'SMP', 'Cikande', 'Dra. Ratna Dewi, M.Pd.', 'smpn1cikande', 'Sekolah@2026'].map(csvEscape).join(',')
+      ].join('\n');
+      triggerDownloadFile('Template_Akun_Sekolah_PTK_Non_ASN.csv', template);
+      showToast('Template CSV akun sekolah berhasil diunduh.', 'info');
+    }
+
+    function downloadAllPtkTemplate() {
+      const template = [
+        ['NPSN', 'NIK', 'NUPTK', 'Nama PTK', 'Jabatan', 'Status Awal', 'Keterangan'].map(csvEscape).join(','),
+        ['20604601', '3604187001920004', '5821770671230012', 'Hendra Wijaya, S.Pd.', 'Guru Matematika', 'Aktif', 'Data impor dari Dinas'].map(csvEscape).join(','),
+        ['20604709', '3604126505940008', '7741772673130029', 'Intan Permatasari, S.Pd.', 'Guru Seni Budaya', 'Aktif', 'Data impor dari Dinas'].map(csvEscape).join(',')
+      ].join('\n');
+      triggerDownloadFile('Template_Import_Seluruh_PTK_Non_ASN.csv', template);
+      showToast('Template CSV impor seluruh PTK Non-ASN berhasil diunduh.', 'info');
+    }
+
+    function downloadSptjmTemplateById(schoolId) {
+      const school = getSchoolById(schoolId);
+      if (!school) return;
+      const items = appState.ptkList.filter((p) => p.schoolId === school.id);
+      const aktifCount = items.filter((p) => p.status === 'Aktif').length;
+      const nonAktifCount = items.filter((p) => p.status === 'Tidak Aktif').length;
+      const mundurCount = items.filter((p) => p.status === 'Mengundurkan Diri').length;
+      const verifiedCount = items.filter((p) => p.verifiedBySchool).length;
+
+      const content = [
+        '========================================================================',
+        '         SURAT PERNYATAAN TANGGUNG JAWAB MUTLAK (SPTJM)',
+        '         VERIFIKASI DATA PTK NON-ASN TAHUN ANGGARAN 2026',
+        '========================================================================',
+        '',
+        `Instansi Pembina : ${appState.settings.dinasName}`,
+        `Nama Sekolah     : ${school.name} (NPSN: ${school.npsn})`,
+        `Jenjang / Kec.   : ${school.jenjang} / Kec. ${school.kecamatan}`,
+        `Kepala Sekolah   : ${school.principal}`,
+        `Tanggal Cetak    : ${new Date().toLocaleString('id-ID')} WIB`,
+        '',
+        '------------------------------------------------------------------------',
+        'RINGKASAN HASIL VERIFIKASI DATA PTK NON-ASN',
+        '------------------------------------------------------------------------',
+        `Total PTK Non-ASN Terdata      : ${items.length} orang`,
+        `Sudah Diverifikasi Sekolah     : ${verifiedCount} orang`,
+        `Status Aktif                   : ${aktifCount} orang`,
+        `Status Tidak Aktif             : ${nonAktifCount} orang`,
+        `Status Mengundurkan Diri       : ${mundurCount} orang`,
+        '',
+        'DAFTAR RINCIAN PTK NON-ASN:',
+        ...items.map(
+          (p, i) =>
+            `${i + 1}. ${p.name} | NIK: ${p.nik} | Jabatan: ${p.position} | Status: ${p.status} | Ket: ${p.notes || '-'}`
+        ),
+        '',
+        '------------------------------------------------------------------------',
+        'PERNYATAAN:',
+        'Saya menyatakan bahwa data hasil verifikasi PTK Non-ASN di atas telah',
+        'diperiksa sesuai keadaan sebenarnya dan dokumen pendukung (termasuk surat',
+        'pengunduran diri bila ada) dapat dipertanggungjawabkan secara hukum.',
+        '',
+        `Mengetahui,`,
+        `Kepala ${school.name}`,
+        '',
+        '',
+        `(${school.principal})`,
+        '========================================================================'
+      ].join('\n');
+
+      triggerDownloadFile(`Format_SPTJM_${school.name.replace(/\s+/g, '_')}.txt`, content, 'text/plain;charset=utf-8;');
+      showToast(`Format SPTJM untuk ${school.name} berhasil diunduh.`, 'success');
+    }
+
+    function parseSimpleCsv(text) {
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+      if (lines.length < 2) return [];
+
+      const splitRow = (line) => {
+        const result = [];
+        let curr = '';
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            if (inQuotes && line[i + 1] === '"') {
+              curr += '"';
+              i++;
+            } else {
+              inQuotes = !inQuotes;
+            }
+          } else if ((ch === ',' || ch === ';') && !inQuotes) {
+            result.push(curr.trim().replace(/^'+/, ''));
+            curr = '';
+          } else {
+            curr += ch;
+          }
+        }
+        result.push(curr.trim().replace(/^'+/, ''));
+        return result;
+      };
+
+      const headers = splitRow(lines[0]).map((h) => h.toLowerCase());
+      const records = [];
+      for (let i = 1; i < lines.length; i++) {
+        const cols = splitRow(lines[i]);
+        if (cols.every((c) => c === '')) continue;
+        const obj = {};
+        headers.forEach((h, idx) => {
+          obj[h] = cols[idx] ?? '';
+        });
+        records.push(obj);
+      }
+      return records;
+    }
+
+    /**
+     * =========================================================================
+     * MODALS (VERIFY PTK, REVIEW SCHOOL, RESET PASSWORD, CHANGE PASSWORD)
+     * =========================================================================
+     */
+    function openModal(htmlContent) {
+      const root = document.getElementById('modal-root');
+      const panel = document.getElementById('modal-panel');
+      panel.innerHTML = htmlContent;
+      root.classList.remove('hidden');
+      root.classList.add('flex');
+    }
+
+    function closeModal() {
+      const root = document.getElementById('modal-root');
+      const panel = document.getElementById('modal-panel');
+      panel.innerHTML = '';
+      root.classList.add('hidden');
+      root.classList.remove('flex');
+    }
+
+    document.getElementById('modal-root').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-root') closeModal();
+    });
+
+    function openChangePasswordModal() {
+      openModal(`
+        <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+          <div>
+            <span class="text-[11px] uppercase tracking-wider font-semibold text-teal-400">Keamanan Akun</span>
+            <h3 class="text-lg font-bold">Ganti Password</h3>
+          </div>
+          <button type="button" onclick="closeModal()" class="text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition">✕</button>
+        </div>
+        <form id="form-change-password" class="p-6 space-y-4">
+          <div>
+            <label for="cp-old" class="block text-sm font-semibold text-slate-800 mb-1">Password Saat Ini *</label>
+            <input type="password" id="cp-old" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+          </div>
+          <div>
+            <label for="cp-new" class="block text-sm font-semibold text-slate-800 mb-1">Password Baru (min. 8 karakter) *</label>
+            <input type="password" id="cp-new" minlength="8" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+          </div>
+          <div>
+            <label for="cp-confirm" class="block text-sm font-semibold text-slate-800 mb-1">Konfirmasi Password Baru *</label>
+            <input type="password" id="cp-confirm" minlength="8" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+          </div>
+          <div class="pt-3 border-t border-slate-200 flex justify-end gap-2.5">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-semibold cursor-pointer">Batal</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold cursor-pointer">Simpan Password Baru</button>
+          </div>
+        </form>
+      `);
+
+      document.getElementById('form-change-password').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const oldPassword = document.getElementById('cp-old').value;
+        const newPassword = document.getElementById('cp-new').value;
+        const confirmPass = document.getElementById('cp-confirm').value;
+
+        if (newPassword !== confirmPass) {
+          showToast('Konfirmasi password baru tidak cocok.', 'error');
+          return;
+        }
+
+        setLoading(true, 'Memperbarui password...');
+        try {
+          const res = await apiCall('change_password', 'POST', { oldPassword, newPassword });
+          closeModal();
+          showToast(res.message || 'Password berhasil diperbarui.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          setLoading(false);
+        }
+      });
+    }
+
+    function openResetSchoolPasswordModal(schoolId) {
+      const sch = getSchoolById(schoolId);
+      if (!sch) return;
+
+      openModal(`
+        <div class="px-6 py-4 bg-dinas-900 text-white flex items-center justify-between">
+          <div>
+            <span class="text-[11px] uppercase tracking-wider font-semibold text-amber-300">Reset Kredensial Sekolah</span>
+            <h3 class="text-lg font-bold">${escapeHtml(sch.name)}</h3>
+          </div>
+          <button type="button" onclick="closeModal()" class="text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-white/10 transition">✕</button>
+        </div>
+        <form id="form-reset-school-pass" class="p-6 space-y-4">
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-700 space-y-1">
+            <div>Username: <strong class="font-mono">${escapeHtml(sch.username)}</strong></div>
+            <div>NPSN: <strong class="font-mono">${escapeHtml(sch.npsn)}</strong></div>
+          </div>
+          <div>
+            <label for="rsp-new-pass" class="block text-sm font-semibold text-slate-800 mb-1">Password Baru Sekolah (min. 6 karakter) *</label>
+            <input type="text" id="rsp-new-pass" minlength="6" required placeholder="Contoh: Sekolah@2026" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-dinas-800" />
+            <p class="text-xs text-slate-500 mt-1">Catat password ini sebelum disimpan karena sistem menyimpan dalam bentuk hash terenkripsi.</p>
+          </div>
+          <div class="pt-3 border-t border-slate-200 flex justify-end gap-2.5">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-semibold cursor-pointer">Batal</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-dinas-900 hover:bg-dinas-800 text-white text-sm font-semibold cursor-pointer">Reset Password</button>
+          </div>
+        </form>
+      `);
+
+      document.getElementById('form-reset-school-pass').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const newPassword = document.getElementById('rsp-new-pass').value.trim();
+        setLoading(true, 'Mereset password sekolah...');
+        try {
+          const res = await apiCall('reset_school_password', 'POST', { schoolId: sch.id, newPassword });
+          await refreshData(false);
+          closeModal();
+          showToast(res.message || 'Password akun sekolah berhasil direset.', 'success');
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          setLoading(false);
+        }
+      });
+    }
+
+    function openVerifyPtkModal(ptkId) {
+      const ptk = appState.ptkList.find((p) => p.id === ptkId);
+      if (!ptk) return;
+
+      const isMundur = ptk.status === 'Mengundurkan Diri';
+
+      openModal(`
+        <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+          <div>
+            <span class="text-[11px] uppercase tracking-wider font-semibold text-teal-400">Verifikasi Data PTK Non-ASN</span>
+            <h3 class="text-lg font-bold leading-snug">${escapeHtml(ptk.name)}</h3>
+          </div>
+          <button type="button" onclick="closeModal()" class="text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition">✕</button>
+        </div>
+
+        <form id="form-verify-ptk" class="p-6 overflow-y-auto custom-scrollbar space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-sm">
+            <div>
+              <span class="text-xs text-slate-500 block">NIK</span>
+              <span class="font-semibold text-slate-800 font-mono">${escapeHtml(ptk.nik)}</span>
+            </div>
+            <div>
+              <span class="text-xs text-slate-500 block">NUPTK</span>
+              <span class="font-semibold text-slate-800 font-mono">${escapeHtml(ptk.nuptk || '-')}</span>
+            </div>
+            <div class="sm:col-span-2">
+              <span class="text-xs text-slate-500 block">Jabatan / Tugas</span>
+              <span class="font-semibold text-slate-800">${escapeHtml(ptk.position)}</span>
+            </div>
+          </div>
+
+          <div>
+            <label for="ptk-status-select" class="block text-sm font-semibold text-slate-800 mb-1.5">
+              Status Keaktifan PTK <span class="text-rose-600">*</span>
+            </label>
+            <select id="ptk-status-select" name="status" class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600">
+              <option value="Aktif" ${ptk.status === 'Aktif' ? 'selected' : ''}>Aktif</option>
+              <option value="Tidak Aktif" ${ptk.status === 'Tidak Aktif' ? 'selected' : ''}>Tidak Aktif</option>
+              <option value="Mengundurkan Diri" ${ptk.status === 'Mengundurkan Diri' ? 'selected' : ''}>Mengundurkan Diri</option>
+            </select>
+          </div>
+
+          <div id="resignation-upload-box" class="${isMundur ? '' : 'hidden'} rounded-xl border border-rose-200 bg-rose-50/70 p-4 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label for="resignation-file-input" class="block text-sm font-semibold text-rose-900">
+                Upload Surat Pengunduran Diri <span class="text-rose-600">*</span>
+              </label>
+              <span class="text-[11px] font-medium text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">PDF / JPG / PNG • Maks 2 MB</span>
+            </div>
+            <input type="file" id="resignation-file-input" accept=".pdf,.jpg,.jpeg,.png" class="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-rose-700 file:text-white hover:file:bg-rose-800 cursor-pointer" />
+            <div id="resignation-current-file" class="text-xs text-rose-800">
+              ${
+                ptk.resignationLetter
+                  ? `Dokumen terlampir saat ini: <strong class="underline">${escapeHtml(ptk.resignationLetter)}</strong>`
+                  : 'Belum ada file surat pengunduran diri yang diunggah.'
+              }
+            </div>
+          </div>
+
+          <div>
+            <label for="ptk-notes-input" class="block text-sm font-semibold text-slate-800 mb-1.5">
+              Keterangan <span class="text-rose-600">*</span>
+            </label>
+            <textarea id="ptk-notes-input" name="notes" rows="3" required placeholder="Tuliskan keterangan kondisi keaktifan, alasan tidak aktif, atau rincian pengunduran diri..." class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600">${escapeHtml(ptk.notes || '')}</textarea>
+            <p class="text-xs text-slate-500 mt-1">Setiap status PTK wajib diberikan keterangan yang jelas dan dapat dipertanggungjawabkan.</p>
+          </div>
+
+          <div class="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2.5">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-semibold transition cursor-pointer">
+              Batal
+            </button>
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold shadow-sm transition cursor-pointer">
+              Simpan ke Server
+            </button>
+          </div>
+        </form>
+      `);
+
+      const statusSelect = document.getElementById('ptk-status-select');
+      const uploadBox = document.getElementById('resignation-upload-box');
+      const fileInput = document.getElementById('resignation-file-input');
+      const currentFileDiv = document.getElementById('resignation-current-file');
+
+      let uploadedFilePayload = null;
+
+      statusSelect.addEventListener('change', () => {
+        if (statusSelect.value === 'Mengundurkan Diri') {
+          uploadBox.classList.remove('hidden');
+        } else {
+          uploadBox.classList.add('hidden');
+        }
+      });
+
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files?.[0];
+        if (!file) {
+          uploadedFilePayload = null;
+          return;
+        }
+        try {
+          uploadedFilePayload = await readFileAsUploadPayload(file);
+          currentFileDiv.innerHTML = `File siap diunggah: <strong class="text-rose-900">${escapeHtml(uploadedFilePayload.fileName)}</strong> (${Math.round(file.size / 1024)} KB)`;
+        } catch (err) {
+          fileInput.value = '';
+          uploadedFilePayload = null;
+          showToast(err.message, 'error');
+        }
+      });
+
+      document.getElementById('form-verify-ptk').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const chosenStatus = statusSelect.value;
+        const notesVal = document.getElementById('ptk-notes-input').value.trim();
+
+        if (!notesVal) {
+          showToast('Keterangan wajib diisi sebelum menyimpan data PTK.', 'error');
+          return;
+        }
+
+        if (chosenStatus === 'Mengundurkan Diri' && !uploadedFilePayload && !ptk.resignationDocId) {
+          showToast('Harap unggah Surat Pengunduran Diri (PDF/JPG/PNG) untuk PTK yang Mengundurkan Diri.', 'error');
+          return;
+        }
+
+        setLoading(true, 'Menyimpan hasil verifikasi PTK...');
+        try {
+          const res = await apiCall('verify_ptk', 'POST', {
+            ptkId: ptk.id,
+            status: chosenStatus,
+            notes: notesVal,
+            resignationFile: chosenStatus === 'Mengundurkan Diri' ? uploadedFilePayload : null
+          });
+          await refreshData(false);
+          closeModal();
+          showToast(res.message || 'Data verifikasi berhasil disimpan.', 'success');
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          setLoading(false);
+        }
+      });
+    }
+
+    function openSchoolReviewModal(schoolId) {
+      const sch = getSchoolById(schoolId);
+      if (!sch) return;
+      const items = appState.ptkList.filter((p) => p.schoolId === schoolId);
+      const metrics = getSchoolMetrics(schoolId);
+
+      openModal(`
+        <div class="px-6 py-4 bg-dinas-900 text-white flex items-center justify-between">
+          <div>
+            <span class="text-[11px] uppercase tracking-wider font-semibold text-teal-300">Verifikasi &amp; Persetujuan Dinas</span>
+            <h3 class="text-lg font-bold">${escapeHtml(sch.name)} <span class="text-xs font-normal text-slate-300">(NPSN: ${escapeHtml(sch.npsn)})</span></h3>
+          </div>
+          <button type="button" onclick="closeModal()" class="text-slate-300 hover:text-white p-1.5 rounded-lg hover:bg-white/10 transition">✕</button>
+        </div>
+
+        <div class="p-6 overflow-y-auto custom-scrollbar space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
+            <div class="space-y-1 text-sm">
+              <div><span class="text-slate-500">Kepala Sekolah:</span> <strong class="text-slate-800">${escapeHtml(sch.principal)}</strong></div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-slate-500">File SPTJM:</span>
+                ${
+                  sch.sptjmDocId
+                    ? `<button type="button" onclick="downloadStoredDocument('${escapeHtml(sch.sptjmDocId)}')" class="inline-flex items-center gap-1 font-bold text-teal-800 hover:text-teal-950 underline cursor-pointer">📄 ${escapeHtml(sch.sptjmFile || 'Unduh SPTJM')}</button> <span class="text-xs text-slate-500">(${escapeHtml(sch.sptjmUploadedAt || '')})</span>`
+                    : '<span class="text-rose-600 font-medium">Belum diunggah</span>'
+                }
+              </div>
+            </div>
+            <div class="text-right">
+              ${getSubmissionBadge(sch.submissionStatus)}
+              <div class="text-xs text-slate-500 mt-1">Terverifikasi: ${metrics.verified}/${metrics.total} PTK (${metrics.progress}%)</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2.5 text-center">
+            <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+              <div class="text-lg font-extrabold text-emerald-800">${metrics.aktif}</div>
+              <div class="text-xs font-medium text-emerald-700">Aktif</div>
+            </div>
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200">
+              <div class="text-lg font-extrabold text-amber-800">${metrics.tidakAktif}</div>
+              <div class="text-xs font-medium text-amber-700">Tidak Aktif</div>
+            </div>
+            <div class="p-3 rounded-xl bg-rose-50 border border-rose-200">
+              <div class="text-lg font-extrabold text-rose-800">${metrics.mengundurkanDiri}</div>
+              <div class="text-xs font-medium text-rose-700">Mengundurkan Diri</div>
+            </div>
+          </div>
+
+          <div>
+            <h4 class="text-sm font-bold text-slate-800 mb-2">Daftar PTK Non-ASN Sekolah</h4>
+            <div class="border border-slate-200 rounded-xl overflow-x-auto max-h-56 custom-scrollbar">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead class="bg-slate-100 text-slate-700 sticky top-0">
+                  <tr>
+                    <th class="py-2.5 px-3 font-semibold">Nama / NIK</th>
+                    <th class="py-2.5 px-3 font-semibold">Jabatan</th>
+                    <th class="py-2.5 px-3 font-semibold">Status</th>
+                    <th class="py-2.5 px-3 font-semibold">Dokumen / Keterangan</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${
+                    items.length === 0
+                      ? `<tr><td colspan="4" class="py-6 text-center text-slate-500">Belum ada data PTK Non-ASN pada sekolah ini.</td></tr>`
+                      : items
+                          .map(
+                            (p) => `
+                        <tr class="hover:bg-slate-50">
+                          <td class="py-2.5 px-3">
+                            <div class="font-semibold text-slate-800">${escapeHtml(p.name)}</div>
+                            <div class="text-[11px] font-mono text-slate-500">${escapeHtml(p.nik)}</div>
+                          </td>
+                          <td class="py-2.5 px-3 text-slate-700">${escapeHtml(p.position)}</td>
+                          <td class="py-2.5 px-3">${getPtkStatusBadge(p.status)}</td>
+                          <td class="py-2.5 px-3 text-slate-600">
+                            <div>${escapeHtml(p.notes || '-')}</div>
+                            ${
+                              p.resignationDocId
+                                ? `<button type="button" onclick="downloadStoredDocument('${escapeHtml(p.resignationDocId)}')" class="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 hover:text-rose-900 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded underline cursor-pointer">📄 ${escapeHtml(p.resignationLetter || 'Unduh Surat')}</button>`
+                                : ''
+                            }
+                          </td>
+                        </tr>
+                      `
+                          )
+                          .join('')
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div>
+            <label for="dinas-review-note" class="block text-sm font-semibold text-slate-800 mb-1.5">
+              Catatan / Pemberitahuan Verifikasi Dinas
+            </label>
+            <textarea id="dinas-review-note" rows="2" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-dinas-700" placeholder="Contoh: Data telah diverifikasi dan dinyatakan sesuai dengan SPTJM serta lampiran.">${escapeHtml(
+              sch.dinasNote || 'Data telah diverifikasi dan dinyatakan sesuai oleh Dinas Pendidikan.'
+            )}</textarea>
+          </div>
+
+          <div class="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-semibold transition cursor-pointer">
+              Tutup
+            </button>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button type="button" id="btn-request-revision" class="px-4 py-2.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-sm font-semibold transition cursor-pointer">
+                Minta Revisi
+              </button>
+              <button type="button" id="btn-approve-school" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition cursor-pointer">
+                ✓ Setujui Data Sekolah
+              </button>
+            </div>
+          </div>
+        </div>
+      `);
+
+      async function submitReview(decision) {
+        const note = document.getElementById('dinas-review-note').value.trim();
+        setLoading(true, decision === 'approved' ? 'Menyetujui data sekolah...' : 'Mengirim catatan revisi...');
+        try {
+          const res = await apiCall('review_school', 'POST', { schoolId: sch.id, decision, note });
+          await refreshData(false);
+          closeModal();
+          showToast(res.message, decision === 'approved' ? 'success' : 'warning');
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          setLoading(false);
+        }
+      }
+
+      document.getElementById('btn-approve-school').addEventListener('click', () => submitReview('approved'));
+      document.getElementById('btn-request-revision').addEventListener('click', () => submitReview('revision'));
+    }
+
+    /**
+     * =========================================================================
+     * RENDERERS: LOGIN VIEW (AMAN - TANPA DEMO / TANPA DAFTAR AKUN)
+     * =========================================================================
+     */
+    function renderLoginView() {
+      const tab = appState.ui.loginRoleTab || 'sekolah';
+      const deadlineInfo = getDeadlineStatus(appState.settings.deadline);
+
+      return `
+        <div class="min-h-screen bg-gradient-to-br from-dinas-900 via-dinas-800 to-teal-900 flex flex-col justify-between p-4 sm:p-6">
+          <!-- Top Info Bar -->
+          <div class="max-w-6xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 text-white/90 text-xs sm:text-sm">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-teal-500/20 border border-teal-400/40 flex items-center justify-center text-teal-300 font-bold">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+                </svg>
+              </div>
+              <div>
+                <div class="font-bold tracking-tight text-white">${escapeHtml(appState.settings.dinasName)}</div>
+                <div class="text-[11px] text-teal-200/80">Portal Resmi Pemutakhiran &amp; Verifikasi PTK Non-ASN</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 bg-white/10 backdrop-blur-xs border border-white/15 px-3 py-1.5 rounded-full text-xs">
+              <span>Batas Verifikasi:</span>
+              <strong class="text-amber-300">${escapeHtml(formatDeadline(appState.settings.deadline))}</strong>
+            </div>
+          </div>
+
+          <!-- Login Card Container -->
+          <div class="max-w-5xl w-full mx-auto my-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <!-- Left Hero Panel -->
+            <div class="lg:col-span-6 bg-white/10 backdrop-blur-md border border-white/15 rounded-3xl p-6 sm:p-8 text-white flex flex-col justify-between">
+              <div>
+                <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-teal-500/20 text-teal-200 border border-teal-400/30 mb-4">
+                  <span class="w-2 h-2 rounded-full bg-teal-400 animate-pulse"></span>
+                  Sistem Multi-User Terenkripsi
+                </span>
+                <h1 class="text-2xl sm:text-4xl font-extrabold tracking-tight leading-tight mb-3">
+                  Sistem Verifikasi Data <span class="text-teal-300">PTK Non-ASN</span>
+                </h1>
+                <p class="text-slate-200 text-sm sm:text-base leading-relaxed mb-6">
+                  Platform terpadu untuk pengelolaan akun satuan pendidikan, impor massal data PTK Non-ASN, verifikasi status keaktifan &amp; surat pengunduran diri, pengunggahan SPTJM, serta persetujuan resmi Dinas.
+                </p>
+
+                <!-- Pengumuman Aktif Box -->
+                <div class="bg-slate-950/35 border border-white/15 rounded-2xl p-4 mb-6">
+                  <div class="flex items-center justify-between gap-2 mb-1.5">
+                    <span class="text-xs font-bold uppercase tracking-wider text-amber-300">📢 Pengumuman Dinas</span>
+                    <span class="text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-teal-200">${escapeHtml(deadlineInfo.label)}</span>
+                  </div>
+                  <p class="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                    ${escapeHtml(appState.settings.announcement)}
+                  </p>
+                </div>
+              </div>
+
+              <div class="pt-4 border-t border-white/15 text-xs text-teal-100/80 space-y-1">
+                <div class="font-semibold text-white">Panduan Login:</div>
+                <div>• <strong>Sekolah:</strong> Gunakan Username atau NPSN beserta password dari Admin Dinas.</div>
+                <div>• <strong>Keamanan:</strong> Sesi otomatis berakhir setelah 8 jam atau 5x percobaan login gagal terkunci 15 menit.</div>
+              </div>
+            </div>
+
+            <!-- Right Login Form Card -->
+            <div class="lg:col-span-6 bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 sm:p-8 flex flex-col justify-center">
+              <div class="mb-6">
+                <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900">Masuk ke Sistem</h2>
+                <p class="text-sm text-slate-500 mt-1">Pilih peran pengguna sesuai hak akses akun Anda.</p>
+              </div>
+
+              <!-- Role Switcher Tabs -->
+              <div class="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-2xl mb-6">
+                <button type="button" onclick="setLoginRoleTab('sekolah')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+                  tab === 'sekolah'
+                    ? 'bg-teal-700 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }">
+                  Login Sekolah (Verifikator)
+                </button>
+                <button type="button" onclick="setLoginRoleTab('admin_dinas')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+                  tab === 'admin_dinas'
+                    ? 'bg-dinas-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }">
+                  Login Dinas (Administrator)
+                </button>
+              </div>
+
+              <form id="login-form" class="space-y-4">
+                <div>
+                  <label for="login-username" class="block text-sm font-semibold text-slate-700 mb-1">
+                    ${tab === 'admin_dinas' ? 'Username Administrator Dinas' : 'Username atau NPSN Sekolah'}
+                  </label>
+                  <input
+                    type="text"
+                    id="login-username"
+                    autocomplete="username"
+                    required
+                    placeholder="${tab === 'admin_dinas' ? 'Masukkan username admin' : 'Masukkan username atau NPSN'}"
+                    class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 ${
+                      tab === 'admin_dinas' ? 'focus:ring-dinas-800' : 'focus:ring-teal-700'
+                    }"
+                  />
+                </div>
+                <div>
+                  <label for="login-password" class="block text-sm font-semibold text-slate-700 mb-1">Password</label>
+                  <input
+                    type="password"
+                    id="login-password"
+                    autocomplete="current-password"
+                    required
+                    placeholder="Masukkan password Anda"
+                    class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 ${
+                      tab === 'admin_dinas' ? 'focus:ring-dinas-800' : 'focus:ring-teal-700'
+                    }"
+                  />
+                </div>
+                <button type="submit" class="w-full py-3 px-4 rounded-xl ${
+                  tab === 'admin_dinas' ? 'bg-dinas-900 hover:bg-dinas-800' : 'bg-teal-700 hover:bg-teal-800'
+                } text-white font-bold text-sm shadow-md transition cursor-pointer">
+                  ${tab === 'admin_dinas' ? 'Masuk sebagai Administrator Dinas' : 'Masuk sebagai Verifikator Sekolah'}
+                </button>
+              </form>
+
+              <div class="mt-6 pt-4 border-t border-slate-100 text-xs text-slate-500 text-center">
+                Terhubung aman ke Database Turso &bull; Jika lupa password hubungi Admin Dinas.
+              </div>
+            </div>
+          </div>
+
+          <div class="text-center text-xs text-white/60">
+            &copy; 2026 Sistem Verifikasi Data PTK Non-ASN &bull; Layanan Administrasi Pendidikan Daerah
+          </div>
+        </div>
+      `;
+    }
+
+    function setLoginRoleTab(tab) {
+      appState.ui.loginRoleTab = tab;
+      render();
+    }
+
+    async function logoutSession() {
+      setLoading(true, 'Keluar dari sesi...');
+      try {
+        await apiCall('logout', 'POST');
+      } catch {
+        // Abaikan error saat logout
+      } finally {
+        appState.session = {
+          isAuthenticated: false,
+          role: null,
+          userName: '',
+          schoolId: null,
+          activeTab: 'dashboard'
+        };
+        appState.schools = [];
+        appState.ptkList = [];
+        appState.activityLogs = [];
+        await loadPublicInfo();
+        setLoading(false);
+        showToast('Anda telah keluar dari sesi.', 'info');
+        render();
+      }
+    }
+
+    /**
+     * =========================================================================
+     * RENDERERS: AUTHENTICATED SHELL
+     * =========================================================================
+     */
+    function renderAuthenticatedApp() {
+      const isAdmin = appState.session.role === 'admin_dinas';
+      const school = !isAdmin ? getSchoolById(appState.session.schoolId) : null;
+      const activeTab = appState.session.activeTab || 'dashboard';
+      const deadlineInfo = getDeadlineStatus(appState.settings.deadline);
+
+      const adminNav = [
+        { id: 'dashboard', label: 'Dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
+        { id: 'schools', label: 'Data Sekolah', icon: 'M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4' },
+        { id: 'settings', label: 'Pengaturan & Import', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z' },
+        { id: 'verification', label: 'Verifikasi Data Sekolah', icon: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z' },
+        { id: 'export', label: 'Download Excel PTK', icon: 'M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' }
+      ];
+
+      const schoolNav = [
+        { id: 'dashboard', label: 'Dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
+        { id: 'ptk', label: 'PTK Non-ASN', icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z' },
+        { id: 'sptjm', label: 'SPTJM & Kirim Data', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' }
+      ];
+
+      const navItems = isAdmin ? adminNav : schoolNav;
+      const pendingCount = appState.schools.filter((s) => s.submissionStatus === 'submitted').length;
+
+      let mainContentHtml = '';
+      if (isAdmin) {
+        if (activeTab === 'dashboard') mainContentHtml = renderAdminDashboard();
+        else if (activeTab === 'schools') mainContentHtml = renderAdminSchools();
+        else if (activeTab === 'settings') mainContentHtml = renderAdminSettings();
+        else if (activeTab === 'verification') mainContentHtml = renderAdminVerification();
+        else if (activeTab === 'export') mainContentHtml = renderAdminExport();
+        else mainContentHtml = renderAdminDashboard();
+      } else {
+        if (!school) {
+          mainContentHtml = `<div class="p-6 bg-white rounded-2xl border border-rose-200 text-rose-800">Akun sekolah tidak ditemukan. Silakan keluar dan masuk kembali.</div>`;
+        } else if (activeTab === 'dashboard') {
+          mainContentHtml = renderSchoolDashboard(school);
+        } else if (activeTab === 'ptk') {
+          mainContentHtml = renderSchoolPtkList(school);
+        } else if (activeTab === 'sptjm') {
+          mainContentHtml = renderSchoolSptjm(school);
+        } else {
+          mainContentHtml = renderSchoolDashboard(school);
+        }
+      }
+
+      return `
+        <!-- Top Header Bar -->
+        <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 shadow-2xs">
+          <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl ${isAdmin ? 'bg-dinas-900 text-white' : 'bg-teal-700 text-white'} flex items-center justify-center font-extrabold shrink-0 shadow-xs">
+                ${isAdmin ? 'DN' : 'SK'}
+              </div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="font-extrabold text-sm sm:text-base text-slate-900 truncate">Verifikasi PTK Non-ASN</span>
+                  <span class="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                    isAdmin
+                      ? 'bg-dinas-900/10 text-dinas-900 border border-dinas-900/20'
+                      : 'bg-teal-50 text-teal-800 border border-teal-200'
+                  }">
+                    ${isAdmin ? 'Administrator Dinas' : 'Verifikator Sekolah'}
+                  </span>
+                </div>
+                <div class="text-xs text-slate-500 truncate">
+                  ${isAdmin ? escapeHtml(appState.settings.dinasName) : `${escapeHtml(school?.name || '')} &bull; NPSN ${escapeHtml(school?.npsn || '')}`}
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" onclick="handleManualRefresh()" title="Muat ulang data terbaru" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer">
+                <span>↻</span>
+                <span class="hidden sm:inline">Refresh</span>
+              </button>
+              <button type="button" onclick="openChangePasswordModal()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer">
+                <span>🔑</span>
+                <span class="hidden md:inline">Ganti Password</span>
+              </button>
+              <button type="button" onclick="logoutSession()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-slate-700 text-xs sm:text-sm font-semibold transition cursor-pointer">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
+                </svg>
+                <span class="hidden sm:inline">Logout</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Mobile / Tablet Horizontal Sub-Nav -->
+          <div class="lg:hidden border-t border-slate-100 bg-slate-50/90 px-3 py-2 flex items-center gap-1.5 overflow-x-auto custom-scrollbar">
+            ${navItems
+              .map((item) => {
+                const active = activeTab === item.id;
+                const badge = item.id === 'verification' && pendingCount > 0 ? `<span class="ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-sky-600 text-white">${pendingCount}</span>` : '';
+                return `
+                  <button type="button" onclick="switchTab('${item.id}')" class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    active
+                      ? isAdmin
+                        ? 'bg-dinas-900 text-white'
+                        : 'bg-teal-700 text-white'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                  }">
+                    <span>${escapeHtml(item.label)}</span>
+                    ${badge}
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        </header>
+
+        <!-- Workspace Body -->
+        <div class="max-w-[1440px] w-full mx-auto flex-1 flex gap-6 px-4 sm:px-6 py-6">
+          <!-- Desktop Sidebar -->
+          <aside class="hidden lg:flex flex-col justify-between w-64 shrink-0">
+            <div class="bg-white rounded-2xl border border-slate-200 p-3 shadow-2xs sticky top-24">
+              <div class="px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Menu ${isAdmin ? 'Administrator Dinas' : 'Verifikator Sekolah'}
+              </div>
+              <nav class="space-y-1 mt-1">
+                ${navItems
+                  .map((item) => {
+                    const active = activeTab === item.id;
+                    const badge =
+                      item.id === 'verification' && pendingCount > 0
+                        ? `<span class="ml-auto px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800">${pendingCount}</span>`
+                        : '';
+                    return `
+                      <button type="button" onclick="switchTab('${item.id}')" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                        active
+                          ? isAdmin
+                            ? 'bg-dinas-900 text-white shadow-xs'
+                            : 'bg-teal-700 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }">
+                        <svg class="w-4 h-4 shrink-0 ${active ? 'text-teal-300' : 'text-slate-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="${item.icon}"/>
+                        </svg>
+                        <span class="truncate">${escapeHtml(item.label)}</span>
+                        ${badge}
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </nav>
+
+              <div class="mt-5 pt-4 border-t border-slate-100 px-3">
+                <div class="text-[11px] font-semibold text-slate-400 uppercase mb-1">Batas Waktu Verifikasi</div>
+                <div class="text-xs font-semibold text-slate-700 leading-snug">${escapeHtml(formatDeadline(appState.settings.deadline))}</div>
+                <div class="mt-2">
+                  <span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${deadlineInfo.badgeClass}">${escapeHtml(deadlineInfo.label)}</span>
+                </div>
+              </div>
+            </div>
+          </aside>
+
+          <!-- Main Dynamic Content Area -->
+          <main class="flex-1 min-w-0 animate-fade-in">
+            ${mainContentHtml}
+          </main>
+        </div>
+      `;
+    }
+
+    function switchTab(tabId) {
+      appState.session.activeTab = tabId;
+      render();
+    }
+
+    async function handleManualRefresh() {
+      const ok = await refreshData(true);
+      if (ok) showToast('Data berhasil diperbarui dari server.', 'info');
+      render();
+    }
+
+    /**
+     * =========================================================================
+     * RENDERERS: MODE DINAS (ADMINISTRATOR)
+     * =========================================================================
+     */
+    function renderAnnouncementBanner(theme = 'dinas') {
+      const deadlineInfo = getDeadlineStatus(appState.settings.deadline);
+      const boxClass =
+        theme === 'dinas'
+          ? 'bg-gradient-to-r from-dinas-900 to-dinas-700 text-white border-dinas-800'
+          : 'bg-gradient-to-r from-teal-800 to-teal-700 text-white border-teal-700';
+
+      return `
+        <div class="rounded-2xl border p-5 shadow-sm ${boxClass}">
+          <div class="flex flex-col md:flex-row md:items-start justify-between gap-4">
+            <div class="space-y-1.5 max-w-3xl">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-400/20 text-amber-200 border border-amber-300/30">
+                  📢 Pengumuman Resmi
+                </span>
+                <span class="text-xs text-white/75">Diperbarui: ${escapeHtml(appState.settings.updatedAt)}</span>
+              </div>
+              <p class="text-sm leading-relaxed text-white/95">
+                ${escapeHtml(appState.settings.announcement)}
+              </p>
+            </div>
+            <div class="shrink-0 bg-white/10 backdrop-blur-xs border border-white/15 rounded-xl p-3.5 min-w-[220px]">
+              <div class="text-[11px] uppercase tracking-wider font-semibold text-teal-200">Batas Waktu Verifikasi</div>
+              <div class="text-xs sm:text-sm font-bold text-white mt-0.5">${escapeHtml(formatDeadline(appState.settings.deadline))}</div>
+              <div class="mt-2">
+                <span class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${deadlineInfo.badgeClass}">${escapeHtml(deadlineInfo.label)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminDashboard() {
+      const totalSchools = appState.schools.length;
+      const totalPtk = appState.ptkList.length;
+      const verifiedPtk = appState.ptkList.filter((p) => p.verifiedBySchool).length;
+      const pendingApprovalSchools = appState.schools.filter((s) => s.submissionStatus === 'submitted').length;
+      const approvedSchools = appState.schools.filter((s) => s.submissionStatus === 'approved').length;
+      const nonActiveOrResigned = appState.ptkList.filter(
+        (p) => p.status === 'Tidak Aktif' || p.status === 'Mengundurkan Diri'
+      ).length;
+
+      return `
+        <div class="space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Dashboard Administrator Dinas</h1>
+              <p class="text-sm text-slate-500">Pantauan progres verifikasi PTK Non-ASN, SPTJM, dan persetujuan data seluruh sekolah.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="switchTab('settings')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold transition cursor-pointer">
+                + Import / Pengaturan
+              </button>
+              <button type="button" onclick="switchTab('verification')" class="px-3.5 py-2 rounded-xl bg-dinas-900 hover:bg-dinas-800 text-white text-xs sm:text-sm font-semibold transition cursor-pointer">
+                Verifikasi Sekolah (${pendingApprovalSchools})
+              </button>
+            </div>
+          </div>
+
+          ${renderAnnouncementBanner('dinas')}
+
+          <!-- KPI Grid -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="text-xs font-semibold text-slate-500 uppercase">Total Sekolah Terdaftar</div>
+              <div class="mt-2 flex items-baseline justify-between">
+                <span class="text-3xl font-extrabold text-slate-900">${totalSchools}</span>
+                <span class="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">${approvedSchools} Disetujui</span>
+              </div>
+              <p class="text-xs text-slate-400 mt-2">Satuan pendidikan aktif di sistem</p>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="text-xs font-semibold text-slate-500 uppercase">Total PTK Non-ASN</div>
+              <div class="mt-2 flex items-baseline justify-between">
+                <span class="text-3xl font-extrabold text-dinas-900">${totalPtk}</span>
+                <span class="text-xs font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full">${verifiedPtk} Diverifikasi</span>
+              </div>
+              <p class="text-xs text-slate-400 mt-2">Terdata di database Turso</p>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="text-xs font-semibold text-slate-500 uppercase">Menunggu Persetujuan</div>
+              <div class="mt-2 flex items-baseline justify-between">
+                <span class="text-3xl font-extrabold text-sky-700">${pendingApprovalSchools}</span>
+                <span class="text-xs font-semibold text-sky-800 bg-sky-50 px-2 py-0.5 rounded-full">Sekolah</span>
+              </div>
+              <p class="text-xs text-slate-400 mt-2">Sudah unggah SPTJM &amp; kirim data</p>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="text-xs font-semibold text-slate-500 uppercase">Tidak Aktif / Mundur</div>
+              <div class="mt-2 flex items-baseline justify-between">
+                <span class="text-3xl font-extrabold text-rose-700">${nonActiveOrResigned}</span>
+                <span class="text-xs font-semibold text-rose-800 bg-rose-50 px-2 py-0.5 rounded-full">PTK</span>
+              </div>
+              <p class="text-xs text-slate-400 mt-2">Memerlukan keterangan &amp; lampiran</p>
+            </div>
+          </div>
+
+          <!-- Progress per School & Activity Log -->
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="flex items-center justify-between mb-4">
+                <div>
+                  <h2 class="text-base font-bold text-slate-900">Progres Verifikasi per Sekolah</h2>
+                  <p class="text-xs text-slate-500">Persentase PTK Non-ASN yang telah diverifikasi satuan pendidikan</p>
+                </div>
+                <button type="button" onclick="switchTab('schools')" class="text-xs font-bold text-dinas-700 hover:underline cursor-pointer">
+                  Lihat Semua →
+                </button>
+              </div>
+              <div class="space-y-4">
+                ${
+                  appState.schools.length === 0
+                    ? `<div class="p-6 text-center text-sm text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300">Belum ada data sekolah. Tambahkan melalui menu <strong>Pengaturan &amp; Import</strong>.</div>`
+                    : appState.schools
+                        .map((sch) => {
+                          const m = getSchoolMetrics(sch.id);
+                          return `
+                            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                              <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                <div>
+                                  <span class="font-bold text-sm text-slate-800">${escapeHtml(sch.name)}</span>
+                                  <span class="text-xs text-slate-500 ml-1.5">(${escapeHtml(sch.jenjang)} &bull; NPSN ${escapeHtml(sch.npsn)})</span>
+                                </div>
+                                ${getSubmissionBadge(sch.submissionStatus)}
+                              </div>
+                              <div class="flex items-center gap-3">
+                                <div class="flex-1 h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                                  <div class="h-full bg-teal-600 rounded-full transition-all duration-300" style="width: ${m.progress}%"></div>
+                                </div>
+                                <span class="text-xs font-bold text-slate-700 w-24 text-right">${m.verified}/${m.total} (${m.progress}%)</span>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')
+                }
+              </div>
+            </div>
+
+            <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <h2 class="text-base font-bold text-slate-900 mb-1">Aktivitas &amp; Audit Log Terbaru</h2>
+              <p class="text-xs text-slate-500 mb-4">Riwayat login, pengiriman SPTJM, verifikasi, dan persetujuan</p>
+              <div class="space-y-3 max-h-80 overflow-y-auto custom-scrollbar pr-1">
+                ${
+                  appState.activityLogs.length === 0
+                    ? `<div class="text-xs text-slate-400 text-center py-6">Belum ada catatan aktivitas.</div>`
+                    : appState.activityLogs
+                        .map((log) => {
+                          const dot =
+                            log.type === 'success'
+                              ? 'bg-emerald-500'
+                              : log.type === 'warning'
+                              ? 'bg-amber-500'
+                              : 'bg-sky-500';
+                          return `
+                            <div class="flex items-start gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+                              <span class="w-2 h-2 rounded-full ${dot} mt-1.5 shrink-0"></span>
+                              <div class="flex-1">
+                                <div class="text-slate-800 font-medium leading-relaxed">${escapeHtml(log.text)}</div>
+                                <div class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(log.time)}</div>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')
+                }
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminSchools() {
+      const search = (appState.ui.searchDinas || '').toLowerCase().trim();
+      const filtered = appState.schools.filter((s) => {
+        if (!search) return true;
+        return (
+          s.name.toLowerCase().includes(search) ||
+          s.npsn.toLowerCase().includes(search) ||
+          s.kecamatan.toLowerCase().includes(search)
+        );
+      });
+
+      return `
+        <div class="space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Data Sekolah</h1>
+              <p class="text-sm text-slate-500">Daftar satuan pendidikan, akun verifikator, progres PTK Non-ASN, dan status SPTJM.</p>
+            </div>
+            <button type="button" onclick="switchTab('settings')" class="px-4 py-2.5 rounded-xl bg-dinas-900 hover:bg-dinas-800 text-white text-xs sm:text-sm font-semibold transition cursor-pointer">
+              + Buat / Import Akun Sekolah
+            </button>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <input type="text" id="school-search-input" value="${escapeHtml(appState.ui.searchDinas || '')}" placeholder="Cari nama sekolah, NPSN, atau kecamatan..." class="w-full sm:max-w-md rounded-xl border border-slate-300 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-dinas-800" />
+              <div class="text-xs text-slate-500">Menampilkan <strong>${filtered.length}</strong> dari <strong>${appState.schools.length}</strong> sekolah</div>
+            </div>
+
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+              <table class="w-full text-left border-collapse text-sm">
+                <thead class="bg-slate-50 text-slate-700 text-xs uppercase border-b border-slate-200">
+                  <tr>
+                    <th class="py-3 px-4 font-bold">Sekolah / NPSN</th>
+                    <th class="py-3 px-4 font-bold">Jenjang &amp; Kec.</th>
+                    <th class="py-3 px-4 font-bold">Akun Login</th>
+                    <th class="py-3 px-4 font-bold">Progres PTK</th>
+                    <th class="py-3 px-4 font-bold">SPTJM</th>
+                    <th class="py-3 px-4 font-bold">Status</th>
+                    <th class="py-3 px-4 font-bold text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${
+                    filtered.length === 0
+                      ? `<tr><td colspan="7" class="py-8 text-center text-slate-500">Belum ada data sekolah yang cocok.</td></tr>`
+                      : filtered
+                          .map((sch) => {
+                            const m = getSchoolMetrics(sch.id);
+                            return `
+                              <tr class="hover:bg-slate-50/80 transition">
+                                <td class="py-3.5 px-4">
+                                  <div class="font-bold text-slate-900">${escapeHtml(sch.name)}</div>
+                                  <div class="text-xs font-mono text-slate-500">NPSN: ${escapeHtml(sch.npsn)}</div>
+                                </td>
+                                <td class="py-3.5 px-4 text-xs">
+                                  <span class="px-2 py-0.5 rounded bg-slate-100 font-semibold text-slate-700">${escapeHtml(sch.jenjang)}</span>
+                                  <div class="text-slate-500 mt-1">${escapeHtml(sch.kecamatan)}</div>
+                                </td>
+                                <td class="py-3.5 px-4 text-xs space-y-1">
+                                  <div>User: <span class="font-mono font-semibold text-slate-800">${escapeHtml(sch.username)}</span></div>
+                                  <button type="button" onclick="openResetSchoolPasswordModal('${escapeHtml(sch.id)}')" class="text-[11px] font-semibold text-amber-700 hover:text-amber-900 underline cursor-pointer">
+                                    Reset Password
+                                  </button>
+                                </td>
+                                <td class="py-3.5 px-4">
+                                  <div class="text-xs font-bold text-slate-800 mb-1">${m.verified} / ${m.total} PTK (${m.progress}%)</div>
+                                  <div class="w-28 h-2 bg-slate-200 rounded-full overflow-hidden">
+                                    <div class="h-full bg-teal-600 rounded-full" style="width: ${m.progress}%"></div>
+                                  </div>
+                                </td>
+                                <td class="py-3.5 px-4 text-xs">
+                                  ${
+                                    sch.sptjmDocId
+                                      ? `<button type="button" onclick="downloadStoredDocument('${escapeHtml(sch.sptjmDocId)}')" class="inline-flex items-center gap-1 font-semibold text-teal-800 hover:text-teal-950 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded underline cursor-pointer">📄 ${escapeHtml(sch.sptjmFile || 'SPTJM')}</button>`
+                                      : '<span class="text-slate-400 italic">Belum diunggah</span>'
+                                  }
+                                </td>
+                                <td class="py-3.5 px-4">${getSubmissionBadge(sch.submissionStatus)}</td>
+                                <td class="py-3.5 px-4 text-right">
+                                  <button type="button" onclick="openSchoolReviewModal('${escapeHtml(sch.id)}')" class="px-3 py-1.5 rounded-lg bg-dinas-900 hover:bg-dinas-800 text-white text-xs font-semibold transition cursor-pointer">
+                                    Tinjau / Setujui
+                                  </button>
+                                </td>
+                              </tr>
+                            `;
+                          })
+                          .join('')
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminSettings() {
+      const schoolOptions =
+        appState.schools.length === 0
+          ? '<option value="">Belum ada sekolah terdaftar</option>'
+          : appState.schools
+              .map((s) => `<option value="${escapeHtml(s.npsn)}">${escapeHtml(s.npsn)} - ${escapeHtml(s.name)}</option>`)
+              .join('');
+
+      return `
+        <div class="space-y-6">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Pengaturan, Akun Sekolah &amp; Import Data Excel</h1>
+            <p class="text-sm text-slate-500">Kelola pengumuman, batas waktu verifikasi, pembuatan akun sekolah, serta impor data PTK Non-ASN seluruh sekolah.</p>
+          </div>
+
+          <!-- 1. Pengumuman & Batas Waktu -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs">
+            <h2 class="text-base font-bold text-slate-900 mb-1">1. Pengumuman &amp; Batas Waktu Verifikasi</h2>
+            <p class="text-xs text-slate-500 mb-4">Informasi yang disimpan akan langsung tampil pada halaman login, Dashboard Dinas, dan Dashboard Sekolah.</p>
+
+            <form id="form-settings-general" class="space-y-4">
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label for="setting-dinas-name" class="block text-sm font-semibold text-slate-700 mb-1">Nama Instansi Dinas</label>
+                  <input type="text" id="setting-dinas-name" value="${escapeHtml(appState.settings.dinasName)}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-dinas-800" />
+                </div>
+                <div>
+                  <label for="setting-deadline" class="block text-sm font-semibold text-slate-700 mb-1">Batas Waktu Verifikasi (WIB)</label>
+                  <input type="datetime-local" id="setting-deadline" value="${escapeHtml(appState.settings.deadline)}" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-dinas-800" />
+                </div>
+              </div>
+
+              <div>
+                <label for="setting-announcement" class="block text-sm font-semibold text-slate-700 mb-1">Isi Pengumuman</label>
+                <textarea id="setting-announcement" rows="3" required class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-dinas-800">${escapeHtml(appState.settings.announcement)}</textarea>
+              </div>
+
+              <div class="flex justify-end">
+                <button type="submit" class="px-5 py-2.5 rounded-xl bg-dinas-900 hover:bg-dinas-800 text-white text-sm font-semibold shadow-xs transition cursor-pointer">
+                  Simpan Pengaturan
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- 2. Membuat Akun Sekolah (Manual & Import CSV) -->
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs flex flex-col justify-between">
+              <div>
+                <h2 class="text-base font-bold text-slate-900 mb-1">2A. Buat Akun Sekolah (Manual)</h2>
+                <p class="text-xs text-slate-500 mb-4">Password akan otomatis dienkripsi (scrypt) saat disimpan ke database Turso.</p>
+
+                <form id="form-create-school" class="space-y-3.5">
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">NPSN *</label>
+                      <input type="text" name="npsn" required placeholder="Contoh: 20604999" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">Jenjang *</label>
+                      <select name="jenjang" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                        <option value="SD">SD</option>
+                        <option value="SMP">SMP</option>
+                        <option value="MI">MI</option>
+                        <option value="MTs">MTs</option>
+                        <option value="SMA">SMA</option>
+                        <option value="SMK">SMK</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Nama Sekolah *</label>
+                    <input type="text" name="name" required placeholder="Contoh: SDN 4 Jawilan" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">Kecamatan *</label>
+                      <input type="text" name="kecamatan" required placeholder="Contoh: Jawilan" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">Kepala Sekolah</label>
+                      <input type="text" name="principal" placeholder="Nama Kepala Sekolah" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">Username Akun *</label>
+                      <input type="text" name="username" required placeholder="Contoh: sdn4jawilan" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">Password Awal (min. 6 kar.) *</label>
+                      <input type="text" name="password" minlength="6" required placeholder="Sekolah@2026" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono" />
+                    </div>
+                  </div>
+                  <button type="submit" class="w-full py-2.5 px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold transition cursor-pointer">
+                    + Buat Akun Sekolah
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs flex flex-col justify-between">
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-1">
+                  <h2 class="text-base font-bold text-slate-900">2B. Import Akun Sekolah (CSV)</h2>
+                  <button type="button" onclick="downloadSchoolAccountTemplate()" class="text-xs font-semibold text-teal-700 hover:underline cursor-pointer">
+                    ⬇ Template CSV
+                  </button>
+                </div>
+                <p class="text-xs text-slate-500 mb-4">Simpan file Excel Anda sebagai <strong>CSV (Comma delimited)</strong>, unggah di sini, lalu klik Proses.</p>
+
+                <form id="form-import-schools" class="space-y-3.5">
+                  <div>
+                    <label for="file-import-schools" class="block text-xs font-semibold text-slate-700 mb-1">Pilih File CSV Akun Sekolah</label>
+                    <input type="file" id="file-import-schools" accept=".csv,.txt" class="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-dinas-900 file:text-white hover:file:bg-dinas-800 cursor-pointer" />
+                  </div>
+
+                  <div>
+                    <label for="raw-import-schools" class="block text-xs font-semibold text-slate-700 mb-1">Data CSV / Pratinjau Import</label>
+                    <textarea id="raw-import-schools" rows="5" placeholder="NPSN,Nama Sekolah,Jenjang,Kecamatan,Kepala Sekolah,Username,Password" class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-dinas-800"></textarea>
+                  </div>
+
+                  <button type="submit" class="w-full py-2.5 px-4 rounded-xl bg-dinas-900 hover:bg-dinas-800 text-white text-sm font-bold shadow-xs transition cursor-pointer">
+                    Proses Import Akun Sekolah
+                  </button>
+                </form>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. Import Seluruh Data PTK Non-ASN Semua Sekolah -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-1">
+              <div>
+                <h2 class="text-base font-bold text-slate-900">3. Import Seluruh Data PTK Non-ASN Semua Sekolah (CSV)</h2>
+                <p class="text-xs text-slate-500">Impor data PTK Non-ASN lintas sekolah berdasarkan NPSN sekolah yang sudah terdaftar.</p>
+              </div>
+              <button type="button" onclick="downloadAllPtkTemplate()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition cursor-pointer shrink-0">
+                ⬇ Unduh Template PTK (.csv)
+              </button>
+            </div>
+
+            <form id="form-import-all-ptk" class="mt-4 space-y-4">
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label for="file-import-ptk" class="block text-xs font-semibold text-slate-700 mb-1">Pilih File CSV Seluruh PTK Non-ASN</label>
+                  <input type="file" id="file-import-ptk" accept=".csv,.txt" class="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-teal-700 file:text-white hover:file:bg-teal-800 cursor-pointer" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Referensi NPSN Sekolah Terdaftar</label>
+                  <select class="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                    ${schoolOptions}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label for="raw-import-ptk" class="block text-xs font-semibold text-slate-700 mb-1">Data Massal PTK Non-ASN (Format CSV: NPSN, NIK, NUPTK, Nama PTK, Jabatan, Status Awal, Keterangan)</label>
+                <textarea id="raw-import-ptk" rows="5" placeholder="NPSN,NIK,NUPTK,Nama PTK,Jabatan,Status Awal,Keterangan" class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-700"></textarea>
+              </div>
+
+              <div class="flex justify-end">
+                <button type="submit" class="px-6 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-bold shadow-sm transition cursor-pointer">
+                  Proses Import Seluruh PTK Non-ASN
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminVerification() {
+      return `
+        <div class="space-y-6">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Verifikasi Data Sekolah (Persetujuan Dinas)</h1>
+            <p class="text-sm text-slate-500">Periksa hasil verifikasi sekolah dan dokumen SPTJM asli yang diunggah, lalu setujui agar dinyatakan sesuai pada dashboard sekolah.</p>
+          </div>
+
+          <div class="grid grid-cols-1 gap-4">
+            ${
+              appState.schools.length === 0
+                ? `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">Belum ada sekolah terdaftar.</div>`
+                : appState.schools
+                    .map((sch) => {
+                      const m = getSchoolMetrics(sch.id);
+                      const isApproved = sch.submissionStatus === 'approved';
+                      return `
+                        <div class="bg-white rounded-2xl border ${
+                          isApproved ? 'border-emerald-200' : 'border-slate-200'
+                        } p-5 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div class="space-y-1.5">
+                            <div class="flex flex-wrap items-center gap-2.5">
+                              <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(sch.name)}</h3>
+                              <span class="text-xs font-mono text-slate-500">NPSN ${escapeHtml(sch.npsn)}</span>
+                              ${getSubmissionBadge(sch.submissionStatus)}
+                            </div>
+                            <div class="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                              <span>PTK Terverifikasi: <strong>${m.verified}/${m.total} (${m.progress}%)</strong></span>
+                              <span>Aktif: <strong>${m.aktif}</strong></span>
+                              <span>Tidak Aktif: <strong>${m.tidakAktif}</strong></span>
+                              <span>Mengundurkan Diri: <strong>${m.mengundurkanDiri}</strong></span>
+                            </div>
+                            <div class="text-xs text-slate-600">
+                              SPTJM: ${
+                                sch.sptjmDocId
+                                  ? `<strong class="text-teal-800">${escapeHtml(sch.sptjmFile || 'SPTJM')}</strong> <span class="text-slate-400">(${escapeHtml(sch.sptjmUploadedAt || '')})</span>`
+                                  : '<span class="text-rose-600 font-medium">Belum diunggah sekolah</span>'
+                              }
+                            </div>
+                            ${
+                              isApproved
+                                ? `<div class="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+                                     <span>✓ Data telah diverifikasi dan dinyatakan sesuai (${escapeHtml(sch.dinasVerifiedAt || '')})</span>
+                                   </div>`
+                                : sch.dinasNote
+                                ? `<div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 mt-1">Catatan: ${escapeHtml(sch.dinasNote)}</div>`
+                                : ''
+                            }
+                          </div>
+
+                          <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            ${
+                              sch.sptjmDocId
+                                ? `<button type="button" onclick="downloadStoredDocument('${escapeHtml(sch.sptjmDocId)}')" class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer">
+                                     ⬇ Unduh SPTJM Asli
+                                   </button>`
+                                : ''
+                            }
+                            <button type="button" onclick="openSchoolReviewModal('${escapeHtml(sch.id)}')" class="px-4 py-2 rounded-xl ${
+                              isApproved
+                                ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                : 'bg-dinas-900 hover:bg-dinas-800 text-white'
+                            } text-xs font-bold transition cursor-pointer">
+                              ${isApproved ? 'Lihat / Kelola Status' : 'Tinjau & Setujui Data'}
+                            </button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join('')
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminExport() {
+      const schoolFilter = appState.ui.exportSchoolFilter || 'ALL';
+      const statusFilter = appState.ui.exportStatusFilter || 'ALL';
+
+      const previewRows = appState.ptkList.filter((ptk) => {
+        if (!ptk.verifiedBySchool) return false;
+        if (schoolFilter !== 'ALL' && ptk.schoolId !== schoolFilter) return false;
+        if (statusFilter !== 'ALL' && ptk.status !== statusFilter) return false;
+        return true;
+      });
+
+      return `
+        <div class="space-y-6">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Download File Excel PTK Terverifikasi</h1>
+            <p class="text-sm text-slate-500">Unduh rekapitulasi data PTK Non-ASN yang telah diverifikasi sekolah dalam format Excel (.csv).</p>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs space-y-5">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+              <div>
+                <label for="export-school-select" class="block text-xs font-semibold text-slate-700 mb-1">Filter Sekolah</label>
+                <select id="export-school-select" class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm">
+                  <option value="ALL" ${schoolFilter === 'ALL' ? 'selected' : ''}>Semua Sekolah</option>
+                  ${appState.schools
+                    .map(
+                      (s) =>
+                        `<option value="${escapeHtml(s.id)}" ${schoolFilter === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
+
+              <div>
+                <label for="export-status-select" class="block text-xs font-semibold text-slate-700 mb-1">Filter Status Keaktifan</label>
+                <select id="export-status-select" class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm">
+                  <option value="ALL" ${statusFilter === 'ALL' ? 'selected' : ''}>Semua Status</option>
+                  <option value="Aktif" ${statusFilter === 'Aktif' ? 'selected' : ''}>Aktif</option>
+                  <option value="Tidak Aktif" ${statusFilter === 'Tidak Aktif' ? 'selected' : ''}>Tidak Aktif</option>
+                  <option value="Mengundurkan Diri" ${statusFilter === 'Mengundurkan Diri' ? 'selected' : ''}>Mengundurkan Diri</option>
+                </select>
+              </div>
+
+              <div>
+                <button type="button" onclick="exportVerifiedPtkExcel('${escapeHtml(schoolFilter)}', '${escapeHtml(statusFilter)}')" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-xs transition cursor-pointer">
+                  ⬇ Download File Excel (.csv) (${previewRows.length} Data)
+                </button>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+              <table class="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead class="bg-slate-50 text-slate-700 text-xs uppercase border-b border-slate-200">
+                  <tr>
+                    <th class="py-3 px-4 font-bold">Sekolah</th>
+                    <th class="py-3 px-4 font-bold">NIK / NUPTK</th>
+                    <th class="py-3 px-4 font-bold">Nama PTK Non-ASN</th>
+                    <th class="py-3 px-4 font-bold">Jabatan</th>
+                    <th class="py-3 px-4 font-bold">Status</th>
+                    <th class="py-3 px-4 font-bold">Keterangan</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${
+                    previewRows.length === 0
+                      ? `<tr><td colspan="6" class="py-8 text-center text-slate-500">Belum ada data PTK terverifikasi yang cocok dengan filter ini.</td></tr>`
+                      : previewRows
+                          .map((p) => {
+                            const sch = getSchoolById(p.schoolId);
+                            return `
+                              <tr class="hover:bg-slate-50">
+                                <td class="py-3 px-4 font-semibold text-slate-800">${escapeHtml(sch?.name || '-')}</td>
+                                <td class="py-3 px-4 font-mono text-xs text-slate-600">
+                                  <div>${escapeHtml(p.nik)}</div>
+                                  <div class="text-slate-400">${escapeHtml(p.nuptk || '-')}</div>
+                                </td>
+                                <td class="py-3 px-4 font-bold text-slate-900">${escapeHtml(p.name)}</td>
+                                <td class="py-3 px-4 text-slate-700">${escapeHtml(p.position)}</td>
+                                <td class="py-3 px-4">${getPtkStatusBadge(p.status)}</td>
+                                <td class="py-3 px-4 text-slate-600 max-w-xs">${escapeHtml(p.notes || '-')}</td>
+                              </tr>
+                            `;
+                          })
+                          .join('')
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /**
+     * =========================================================================
+     * RENDERERS: MODE SEKOLAH (VERIFIKATOR)
+     * =========================================================================
+     */
+    function renderSchoolApprovalBanner(school) {
+      if (school.submissionStatus === 'approved') {
+        return `
+          <div class="rounded-2xl bg-emerald-50 border-2 border-emerald-400 p-5 shadow-xs">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div class="flex items-start gap-3.5">
+                <div class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 font-bold text-lg">
+                  ✓
+                </div>
+                <div>
+                  <div class="text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+                    Pemberitahuan Verifikasi Dinas
+                  </div>
+                  <h3 class="text-base sm:text-lg font-extrabold text-emerald-950 mt-0.5">
+                    Data telah diverifikasi dan dinyatakan sesuai
+                  </h3>
+                  <p class="text-sm text-emerald-900 mt-1 leading-relaxed">
+                    ${escapeHtml(school.dinasNote || 'Hasil verifikasi PTK Non-ASN dan dokumen SPTJM sekolah Anda telah diperiksa oleh Dinas dan dinyatakan sesuai.')}
+                  </p>
+                  <div class="text-xs text-emerald-700 mt-2 font-medium">
+                    Waktu Persetujuan Dinas: <strong>${escapeHtml(school.dinasVerifiedAt || 'Tercatat')}</strong> &bull; Dokumen SPTJM: <strong>${escapeHtml(school.sptjmFile || '-')}</strong>
+                  </div>
+                </div>
+              </div>
+              <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white shrink-0 self-start">
+                Dinyatakan Sesuai
+              </span>
+            </div>
+          </div>
+        `;
+      }
+
+      if (school.submissionStatus === 'submitted') {
+        return `
+          <div class="rounded-2xl bg-sky-50 border border-sky-300 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-bold uppercase tracking-wider text-sky-800">Status Pengiriman Data</div>
+              <div class="text-sm font-bold text-sky-950 mt-0.5">Hasil verifikasi &amp; SPTJM telah dikirim ke Dinas — Menunggu Persetujuan</div>
+              <div class="text-xs text-sky-700 mt-0.5">File SPTJM: <strong>${escapeHtml(school.sptjmFile || '-')}</strong> (${escapeHtml(school.sptjmUploadedAt || '')})</div>
+            </div>
+            <span class="px-3 py-1 rounded-full text-xs font-bold bg-sky-100 text-sky-900 border border-sky-200 self-start">Menunggu Dinas</span>
+          </div>
+        `;
+      }
+
+      if (school.submissionStatus === 'revision') {
+        return `
+          <div class="rounded-2xl bg-amber-50 border border-amber-300 p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div>
+              <div class="text-xs font-bold uppercase tracking-wider text-amber-800">Catatan Perbaikan dari Dinas</div>
+              <div class="text-sm font-bold text-amber-950 mt-0.5">Data memerlukan peninjauan/perbaikan sebelum dikirim ulang</div>
+              <p class="text-xs text-amber-900 mt-1">${escapeHtml(school.dinasNote || 'Silakan periksa kembali data PTK Non-ASN dan unggah SPTJM terbaru.')}</p>
+            </div>
+            <button type="button" onclick="switchTab('ptk')" class="px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold shrink-0 cursor-pointer">
+              Periksa PTK →
+            </button>
+          </div>
+        `;
+      }
+
+      return '';
+    }
+
+    function renderSchoolDashboard(school) {
+      const m = getSchoolMetrics(school.id);
+
+      return `
+        <div class="space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Dashboard Sekolah — ${escapeHtml(school.name)}</h1>
+              <p class="text-sm text-slate-500">NPSN ${escapeHtml(school.npsn)} &bull; Kepala Sekolah: ${escapeHtml(school.principal)}</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="switchTab('ptk')" class="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold transition cursor-pointer">
+                Verifikasi PTK Non-ASN
+              </button>
+              <button type="button" onclick="switchTab('sptjm')" class="px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs sm:text-sm font-semibold transition cursor-pointer">
+                SPTJM &amp; Kirim
+              </button>
+            </div>
+          </div>
+
+          ${renderSchoolApprovalBanner(school)}
+          ${renderAnnouncementBanner('sekolah')}
+
+          <!-- KPI Cards -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="text-xs font-semibold text-slate-500 uppercase">PTK Aktif</div>
+              <div class="mt-2 flex items-baseline justify-between">
+                <span class="text-3xl font-extrabold text-emerald-700">${m.aktif}</span>
+                <span class="text-xs font-semibold text-slate-500">dari ${m.total} PTK</span>
+              </div>
+              <p class="text-xs text-slate-400 mt-2">Aktif melaksanakan tugas</p>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="text-xs font-semibold text-slate-500 uppercase">PTK Tidak Aktif</div>
+              <div class="mt-2 flex items-baseline justify-between">
+                <span class="text-3xl font-extrabold text-amber-600">${m.tidakAktif}</span>
+                <span class="text-xs font-semibold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full">Berketerangan</span>
+              </div>
+              <p class="text-xs text-slate-400 mt-2">Tidak aktif / cuti / berhalangan</p>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="text-xs font-semibold text-slate-500 uppercase">Mengundurkan Diri</div>
+              <div class="mt-2 flex items-baseline justify-between">
+                <span class="text-3xl font-extrabold text-rose-700">${m.mengundurkanDiri}</span>
+                <span class="text-xs font-semibold text-rose-800 bg-rose-50 px-2 py-0.5 rounded-full">Surat Lampiran</span>
+              </div>
+              <p class="text-xs text-slate-400 mt-2">Wajib surat pengunduran diri</p>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
+              <div class="text-xs font-semibold text-slate-500 uppercase">Progres Verifikasi</div>
+              <div class="mt-2 flex items-baseline justify-between">
+                <span class="text-3xl font-extrabold text-teal-800">${m.progress}%</span>
+                <span class="text-xs font-semibold text-teal-800 bg-teal-50 px-2 py-0.5 rounded-full">${m.verified}/${m.total}</span>
+              </div>
+              <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden mt-2.5">
+                <div class="h-full bg-teal-600 rounded-full" style="width: ${m.progress}%"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSchoolPtkList(school) {
+      const search = (appState.ui.searchSchoolPtk || '').toLowerCase().trim();
+      const statusFilter = appState.ui.statusFilterSchoolPtk || 'ALL';
+
+      const items = appState.ptkList.filter((p) => {
+        if (p.schoolId !== school.id) return false;
+        if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+        if (!search) return true;
+        return (
+          p.name.toLowerCase().includes(search) ||
+          p.nik.toLowerCase().includes(search) ||
+          (p.nuptk || '').toLowerCase().includes(search) ||
+          p.position.toLowerCase().includes(search)
+        );
+      });
+
+      const m = getSchoolMetrics(school.id);
+
+      return `
+        <div class="space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Verifikasi Data PTK Non-ASN</h1>
+              <p class="text-sm text-slate-500">Perbarui status keaktifan (Aktif, Tidak Aktif, Mengundurkan Diri), lampirkan surat pengunduran diri bila mundur, dan isi keterangan.</p>
+            </div>
+            <button type="button" onclick="switchTab('sptjm')" class="px-4 py-2.5 rounded-xl bg-dinas-900 hover:bg-dinas-800 text-white text-xs sm:text-sm font-semibold transition cursor-pointer">
+              Lanjut ke SPTJM (${m.verified}/${m.total}) →
+            </button>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div class="flex flex-col sm:flex-row gap-2.5 flex-1">
+                <input type="text" id="school-ptk-search" value="${escapeHtml(appState.ui.searchSchoolPtk || '')}" placeholder="Cari nama, NIK, NUPTK, atau jabatan..." class="w-full sm:max-w-sm rounded-xl border border-slate-300 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-700" />
+                <select id="school-ptk-status-filter" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                  <option value="ALL" ${statusFilter === 'ALL' ? 'selected' : ''}>Semua Status</option>
+                  <option value="Aktif" ${statusFilter === 'Aktif' ? 'selected' : ''}>Aktif</option>
+                  <option value="Tidak Aktif" ${statusFilter === 'Tidak Aktif' ? 'selected' : ''}>Tidak Aktif</option>
+                  <option value="Mengundurkan Diri" ${statusFilter === 'Mengundurkan Diri' ? 'selected' : ''}>Mengundurkan Diri</option>
+                </select>
+              </div>
+              <div class="text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 px-3 py-1.5 rounded-xl">
+                Terverifikasi: ${m.verified} dari ${m.total} PTK (${m.progress}%)
+              </div>
+            </div>
+
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+              <table class="w-full text-left border-collapse text-sm">
+                <thead class="bg-slate-50 text-slate-700 text-xs uppercase border-b border-slate-200">
+                  <tr>
+                    <th class="py-3 px-4 font-bold">Nama / NIK / NUPTK</th>
+                    <th class="py-3 px-4 font-bold">Jabatan</th>
+                    <th class="py-3 px-4 font-bold">Status Keaktifan</th>
+                    <th class="py-3 px-4 font-bold">Keterangan &amp; Lampiran</th>
+                    <th class="py-3 px-4 font-bold">Verifikasi</th>
+                    <th class="py-3 px-4 font-bold text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${
+                    items.length === 0
+                      ? `<tr><td colspan="6" class="py-8 text-center text-slate-500">Tidak ada data PTK Non-ASN yang sesuai filter.</td></tr>`
+                      : items
+                          .map(
+                            (ptk) => `
+                        <tr class="hover:bg-slate-50/80 transition">
+                          <td class="py-3.5 px-4">
+                            <div class="font-bold text-slate-900">${escapeHtml(ptk.name)}</div>
+                            <div class="text-xs font-mono text-slate-600">NIK: ${escapeHtml(ptk.nik)}</div>
+                            <div class="text-[11px] font-mono text-slate-400">NUPTK: ${escapeHtml(ptk.nuptk || '-')}</div>
+                          </td>
+                          <td class="py-3.5 px-4 text-xs sm:text-sm text-slate-700">${escapeHtml(ptk.position)}</td>
+                          <td class="py-3.5 px-4">${getPtkStatusBadge(ptk.status)}</td>
+                          <td class="py-3.5 px-4 text-xs text-slate-600 max-w-xs">
+                            <div>${escapeHtml(ptk.notes || '-')}</div>
+                            ${
+                              ptk.resignationDocId
+                                ? `<button type="button" onclick="downloadStoredDocument('${escapeHtml(ptk.resignationDocId)}')" class="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-800 font-semibold text-[11px] underline cursor-pointer">📄 ${escapeHtml(ptk.resignationLetter || 'Unduh Surat')}</button>`
+                                : ''
+                            }
+                          </td>
+                          <td class="py-3.5 px-4 text-xs">
+                            ${
+                              ptk.verifiedBySchool
+                                ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold bg-emerald-100 text-emerald-800">✓ Sudah</span>`
+                                : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold bg-slate-100 text-slate-600">Belum</span>`
+                            }
+                          </td>
+                          <td class="py-3.5 px-4 text-right">
+                            <button type="button" onclick="openVerifyPtkModal('${escapeHtml(ptk.id)}')" class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition cursor-pointer">
+                              Verifikasi
+                            </button>
+                          </td>
+                        </tr>
+                      `
+                          )
+                          .join('')
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSchoolSptjm(school) {
+      const m = getSchoolMetrics(school.id);
+      const allVerified = m.total > 0 && m.verified === m.total;
+      const remainingCount = Math.max(0, m.total - m.verified);
+
+      return `
+        <div class="space-y-6">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">SPTJM &amp; Kirim Hasil Verifikasi ke Dinas</h1>
+            <p class="text-sm text-slate-500">Unduh format SPTJM, lengkapi tanda tangan kepala sekolah, lalu unggah file scan/PDF (maks. 2 MB) dan kirim ke Dinas.</p>
+          </div>
+
+          ${renderSchoolApprovalBanner(school)}
+
+          ${
+            !allVerified
+              ? `
+                <div class="rounded-2xl bg-amber-50 border-2 border-amber-300 p-5 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div class="flex items-start gap-3.5">
+                    <div class="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 font-bold text-lg">
+                      🔒
+                    </div>
+                    <div>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="text-xs font-extrabold uppercase tracking-wider text-amber-900">Upload SPTJM Terkunci</span>
+                        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-200/80 text-amber-950 border border-amber-300">
+                          ${
+                            m.total === 0
+                              ? 'Belum Ada Data PTK'
+                              : `${remainingCount} dari ${m.total} PTK Non-ASN belum diverifikasi`
+                          }
+                        </span>
+                      </div>
+                      <p class="text-sm text-amber-950 mt-1 leading-relaxed">
+                        ${
+                          m.total === 0
+                            ? 'Belum terdapat data PTK Non-ASN pada sekolah ini. Upload SPTJM tidak dapat dilakukan hingga data PTK tersedia dan selesai diverifikasi.'
+                            : `Sebelum selesai memverifikasi seluruh data PTK Non-ASN (${m.verified}/${m.total} terverifikasi &bull; ${m.progress}%), sekolah <strong>tidak dapat mengupload SPTJM</strong>. Selesaikan verifikasi seluruh PTK terlebih dahulu.`
+                        }
+                      </p>
+                    </div>
+                  </div>
+                  <button type="button" onclick="switchTab('ptk')" class="shrink-0 px-4 py-2.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer">
+                    Selesaikan Verifikasi PTK →
+                  </button>
+                </div>
+              `
+              : `
+                <div class="rounded-2xl bg-emerald-50 border border-emerald-300 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div class="flex items-center gap-2.5 text-sm text-emerald-950">
+                    <span class="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-xs shrink-0">✓</span>
+                    <span>
+                      Seluruh data PTK Non-ASN telah selesai diverifikasi (<strong>${m.verified}/${m.total} &bull; 100%</strong>). Form upload SPTJM telah terbuka.
+                    </span>
+                  </div>
+                  <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white shrink-0 self-start sm:self-auto">
+                    Siap Upload SPTJM
+                  </span>
+                </div>
+              `
+          }
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <!-- Step 1: Download SPTJM -->
+            <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs flex flex-col justify-between">
+              <div class="space-y-3">
+                <span class="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                  Langkah 1
+                </span>
+                <h2 class="text-lg font-extrabold text-slate-900">Download Format SPTJM</h2>
+                <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Unduh ringkasan SPTJM data PTK Non-ASN <strong>${escapeHtml(school.name)}</strong> untuk dicetak, ditandatangani, dan distempel basah oleh Kepala Sekolah.
+                </p>
+
+                <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs space-y-1">
+                  <div class="flex justify-between"><span class="text-slate-500">Total PTK:</span><strong>${m.total} orang</strong></div>
+                  <div class="flex justify-between"><span class="text-slate-500">Sudah Diverifikasi:</span><strong class="${allVerified ? 'text-emerald-700' : 'text-amber-700'}">${m.verified}/${m.total} (${m.progress}%)</strong></div>
+                  <div class="flex justify-between"><span class="text-slate-500">Aktif / Non-Aktif / Mundur:</span><strong>${m.aktif} / ${m.tidakAktif} / ${m.mengundurkanDiri}</strong></div>
+                </div>
+              </div>
+
+              <button type="button" onclick="downloadSptjmTemplateById('${escapeHtml(school.id)}')" class="mt-5 w-full py-3 px-4 rounded-xl bg-dinas-900 hover:bg-dinas-800 text-white text-sm font-bold shadow-xs transition cursor-pointer">
+                ⬇ Download Template SPTJM
+              </button>
+            </div>
+
+            <!-- Step 2: Upload SPTJM & Submit -->
+            <div class="lg:col-span-7 bg-white rounded-2xl border ${
+              allVerified ? 'border-slate-200' : 'border-amber-200 bg-slate-50/40'
+            } p-6 shadow-2xs">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <span class="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  Langkah 2
+                </span>
+                ${
+                  allVerified
+                    ? '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Siap Upload SPTJM</span>'
+                    : '<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">🔒 Terkunci (Verifikasi Belum 100%)</span>'
+                }
+              </div>
+              <h2 class="text-lg font-extrabold text-slate-900 mb-1">Upload SPTJM &amp; Kirim ke Dinas</h2>
+              <p class="text-xs sm:text-sm text-slate-500 mb-4">
+                ${
+                  allVerified
+                    ? 'Unggah file SPTJM (PDF, JPG, atau PNG maksimal 2 MB) yang telah ditandatangani, lalu kirim ke Administrator Dinas.'
+                    : `Selesaikan verifikasi seluruh PTK Non-ASN terlebih dahulu (${m.verified}/${m.total} selesai) untuk mengaktifkan unggah SPTJM.`
+                }
+              </p>
+
+              <form id="form-upload-sptjm" class="space-y-4">
+                <div class="${!allVerified ? 'opacity-60' : ''}">
+                  <label for="sptjm-file-input" class="block text-sm font-semibold text-slate-800 mb-1.5">
+                    Pilih File SPTJM (PDF / JPG / PNG • Maks 2 MB) <span class="text-rose-600">*</span>
+                  </label>
+                  <input type="file" id="sptjm-file-input" accept=".pdf,.jpg,.jpeg,.png" ${
+                    !allVerified ? 'disabled' : ''
+                  } class="block w-full text-xs text-slate-700 file:mr-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-700 file:text-white hover:file:bg-teal-800 cursor-pointer disabled:cursor-not-allowed border border-slate-200 rounded-xl p-2 bg-white" />
+                  <div id="sptjm-selected-info" class="text-xs text-slate-600 mt-2">
+                    ${
+                      school.sptjmDocId
+                        ? `File SPTJM tersimpan di server: <button type="button" onclick="downloadStoredDocument('${escapeHtml(school.sptjmDocId)}')" class="font-bold text-teal-800 underline cursor-pointer">${escapeHtml(school.sptjmFile || 'SPTJM')}</button>`
+                        : 'Belum ada file SPTJM yang diunggah.'
+                    }
+                  </div>
+                </div>
+
+                <label class="flex items-start gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 ${
+                  !allVerified ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                }">
+                  <input type="checkbox" id="sptjm-confirm-checkbox" required ${
+                    !allVerified ? 'disabled' : ''
+                  } class="mt-0.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700 disabled:cursor-not-allowed" />
+                  <span>
+                    Saya menyatakan seluruh data PTK Non-ASN yang telah diverifikasi pada sekolah ini benar adanya dan SPTJM telah ditandatangani sesuai ketentuan.
+                  </span>
+                </label>
+
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  ${
+                    !allVerified
+                      ? `<span class="text-xs font-semibold text-amber-800">Terkunci: ${remainingCount} PTK belum diverifikasi</span>`
+                      : '<span></span>'
+                  }
+                  <button type="submit" ${
+                    !allVerified ? 'disabled' : ''
+                  } class="px-6 py-3 rounded-xl ${
+                    allVerified
+                      ? 'bg-teal-700 hover:bg-teal-800 text-white cursor-pointer'
+                      : 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                  } text-sm font-bold shadow-sm transition">
+                    ${allVerified ? 'Upload SPTJM &amp; Kirim Hasil Verifikasi ke Dinas' : '🔒 Upload SPTJM Terkunci'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /**
+     * =========================================================================
+     * EVENT BINDERS AFTER RENDER
+     * =========================================================================
+     */
+    function bindEvents() {
+      // Login Form
+      const loginForm = document.getElementById('login-form');
+      if (loginForm) {
+        loginForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const role = appState.ui.loginRoleTab || 'sekolah';
+          const username = document.getElementById('login-username').value.trim();
+          const password = document.getElementById('login-password').value;
+
+          if (!username || !password) {
+            showToast('Username/NPSN dan password wajib diisi.', 'error');
+            return;
+          }
+
+          setLoading(true, 'Memverifikasi akun...');
+          try {
+            await apiCall('login', 'POST', { role, username, password });
+            appState.session.activeTab = 'dashboard';
+            await refreshData(false);
+            showToast(`Selamat datang, ${appState.session.userName}.`, 'success');
+            render();
+          } catch (err) {
+            showToast(err.message, 'error');
+          } finally {
+            setLoading(false);
+          }
+        });
+      }
+
+      // School Search on Dinas Schools Page
+      const schoolSearch = document.getElementById('school-search-input');
+      if (schoolSearch) {
+        schoolSearch.addEventListener('input', (e) => {
+          appState.ui.searchDinas = e.target.value;
+          render();
+          const nextInput = document.getElementById('school-search-input');
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
+          }
+        });
+      }
+
+      // Settings General Form
+      const settingsForm = document.getElementById('form-settings-general');
+      if (settingsForm) {
+        settingsForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const dinasName = document.getElementById('setting-dinas-name').value.trim();
+          const deadline = document.getElementById('setting-deadline').value;
+          const announcement = document.getElementById('setting-announcement').value.trim();
+
+          setLoading(true, 'Menyimpan pengaturan...');
+          try {
+            const res = await apiCall('update_settings', 'POST', { dinasName, deadline, announcement });
+            await refreshData(false);
+            showToast(res.message || 'Pengaturan berhasil disimpan.', 'success');
+            render();
+          } catch (err) {
+            showToast(err.message, 'error');
+          } finally {
+            setLoading(false);
+          }
+        });
+      }
+
+      // Create School Manual Form
+      const createSchoolForm = document.getElementById('form-create-school');
+      if (createSchoolForm) {
+        createSchoolForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(createSchoolForm);
+          const payload = {
+            npsn: String(fd.get('npsn') || '').trim(),
+            name: String(fd.get('name') || '').trim(),
+            jenjang: String(fd.get('jenjang') || 'SD').trim(),
+            kecamatan: String(fd.get('kecamatan') || '').trim(),
+            principal: String(fd.get('principal') || 'Kepala Sekolah').trim(),
+            username: String(fd.get('username') || '').trim(),
+            password: String(fd.get('password') || '').trim()
+          };
+
+          setLoading(true, 'Membuat akun sekolah...');
+          try {
+            const res = await apiCall('create_school', 'POST', payload);
+            await refreshData(false);
+            showToast(res.message || 'Akun sekolah berhasil dibuat.', 'success');
+            render();
+          } catch (err) {
+            showToast(err.message, 'error');
+          } finally {
+            setLoading(false);
+          }
+        });
+      }
+
+      // Import Schools CSV File Reader
+      const fileImportSchools = document.getElementById('file-import-schools');
+      const rawImportSchools = document.getElementById('raw-import-schools');
+      if (fileImportSchools && rawImportSchools) {
+        fileImportSchools.addEventListener('change', () => {
+          const file = fileImportSchools.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            rawImportSchools.value = String(ev.target?.result || '');
+            showToast(`File "${file.name}" dimuat. Klik "Proses Import Akun Sekolah" untuk mengirim ke server.`, 'info');
+          };
+          reader.readAsText(file);
+        });
+      }
+
+      // Process Import Schools
+      const importSchoolsForm = document.getElementById('form-import-schools');
+      if (importSchoolsForm) {
+        importSchoolsForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const rawText = document.getElementById('raw-import-schools').value;
+          const parsed = parseSimpleCsv(rawText);
+          if (parsed.length === 0) {
+            showToast('Tidak ada baris CSV akun sekolah yang valid.', 'error');
+            return;
+          }
+
+          const rows = parsed.map((r) => ({
+            npsn: (r['npsn'] || '').trim(),
+            name: (r['nama sekolah'] || r['nama_sekolah'] || r['name'] || '').trim(),
+            jenjang: (r['jenjang'] || 'SD').trim(),
+            kecamatan: (r['kecamatan'] || '-').trim(),
+            principal: (r['kepala sekolah'] || r['kepala_sekolah'] || 'Kepala Sekolah').trim(),
+            username: (r['username'] || '').trim(),
+            password: (r['password'] || '').trim()
+          }));
+
+          setLoading(true, `Mengimpor ${rows.length} akun sekolah ke Turso...`);
+          try {
+            const res = await apiCall('import_schools', 'POST', { rows });
+            await refreshData(false);
+            showToast(res.message || 'Import akun sekolah selesai.', 'success');
+            render();
+          } catch (err) {
+            showToast(err.message, 'error');
+          } finally {
+            setLoading(false);
+          }
+        });
+      }
+
+      // Import All PTK File Reader
+      const fileImportPtk = document.getElementById('file-import-ptk');
+      const rawImportPtk = document.getElementById('raw-import-ptk');
+      if (fileImportPtk && rawImportPtk) {
+        fileImportPtk.addEventListener('change', () => {
+          const file = fileImportPtk.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            rawImportPtk.value = String(ev.target?.result || '');
+            showToast(`File "${file.name}" dimuat. Klik "Proses Import Seluruh PTK Non-ASN" untuk mengirim ke server.`, 'info');
+          };
+          reader.readAsText(file);
+        });
+      }
+
+      // Process Import All PTK
+      const importAllPtkForm = document.getElementById('form-import-all-ptk');
+      if (importAllPtkForm) {
+        importAllPtkForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const rawText = document.getElementById('raw-import-ptk').value;
+          const parsed = parseSimpleCsv(rawText);
+          if (parsed.length === 0) {
+            showToast('Tidak ada baris CSV data PTK yang valid.', 'error');
+            return;
+          }
+
+          const rows = parsed.map((r) => ({
+            npsn: (r['npsn'] || '').trim(),
+            nik: (r['nik'] || '').trim(),
+            nuptk: (r['nuptk'] || '').trim(),
+            name: (r['nama ptk'] || r['nama_ptk'] || r['nama'] || '').trim(),
+            position: (r['jabatan'] || 'Guru / Tenaga Kependidikan').trim(),
+            status: (r['status awal'] || r['status_awal'] || r['status'] || 'Aktif').trim(),
+            notes: (r['keterangan'] || 'Data diimpor oleh Administrator Dinas.').trim()
+          }));
+
+          setLoading(true, `Mengimpor ${rows.length} data PTK Non-ASN...`);
+          try {
+            const res = await apiCall('import_ptk', 'POST', { rows });
+            await refreshData(false);
+            showToast(res.message || 'Import PTK Non-ASN selesai.', res.inserted > 0 ? 'success' : 'warning');
+            render();
+          } catch (err) {
+            showToast(err.message, 'error');
+          } finally {
+            setLoading(false);
+          }
+        });
+      }
+
+      // Export Filters
+      const expSchool = document.getElementById('export-school-select');
+      if (expSchool) {
+        expSchool.addEventListener('change', (e) => {
+          appState.ui.exportSchoolFilter = e.target.value;
+          render();
+        });
+      }
+
+      const expStatus = document.getElementById('export-status-select');
+      if (expStatus) {
+        expStatus.addEventListener('change', (e) => {
+          appState.ui.exportStatusFilter = e.target.value;
+          render();
+        });
+      }
+
+      // School PTK Search & Status Filter
+      const schoolPtkSearch = document.getElementById('school-ptk-search');
+      if (schoolPtkSearch) {
+        schoolPtkSearch.addEventListener('input', (e) => {
+          appState.ui.searchSchoolPtk = e.target.value;
+          render();
+          const el = document.getElementById('school-ptk-search');
+          if (el) {
+            el.focus();
+            el.setSelectionRange(el.value.length, el.value.length);
+          }
+        });
+      }
+
+      const schoolPtkStatus = document.getElementById('school-ptk-status-filter');
+      if (schoolPtkStatus) {
+        schoolPtkStatus.addEventListener('change', (e) => {
+          appState.ui.statusFilterSchoolPtk = e.target.value;
+          render();
+        });
+      }
+
+      // School SPTJM Upload & Submit Form
+      const sptjmForm = document.getElementById('form-upload-sptjm');
+      if (sptjmForm && appState.session.role === 'sekolah') {
+        const sch = getSchoolById(appState.session.schoolId);
+        const metrics = sch ? getSchoolMetrics(sch.id) : { total: 0, verified: 0 };
+        const allVerified = metrics.total > 0 && metrics.verified === metrics.total;
+        const fileEl = document.getElementById('sptjm-file-input');
+        const infoEl = document.getElementById('sptjm-selected-info');
+        let sptjmPayload = null;
+
+        fileEl?.addEventListener('change', async () => {
+          if (!allVerified) {
+            fileEl.value = '';
+            showToast('Selesaikan verifikasi seluruh data PTK Non-ASN terlebih dahulu sebelum mengupload SPTJM.', 'warning');
+            return;
+          }
+          const file = fileEl.files?.[0];
+          if (!file) {
+            sptjmPayload = null;
+            return;
+          }
+          try {
+            sptjmPayload = await readFileAsUploadPayload(file);
+            if (infoEl) {
+              infoEl.innerHTML = `File SPTJM siap dikirim: <strong class="text-teal-800">${escapeHtml(sptjmPayload.fileName)}</strong> (${Math.round(file.size / 1024)} KB)`;
+            }
+          } catch (err) {
+            fileEl.value = '';
+            sptjmPayload = null;
+            showToast(err.message, 'error');
+          }
+        });
+
+        sptjmForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (!sch) return;
+          if (!allVerified) {
+            showToast('Upload SPTJM terkunci sampai 100% PTK Non-ASN diverifikasi.', 'warning');
+            return;
+          }
+          if (!sptjmPayload) {
+            showToast('Harap pilih file SPTJM (PDF/JPG/PNG) yang sudah ditandatangani sebelum mengirim.', 'error');
+            return;
+          }
+
+          setLoading(true, 'Mengunggah SPTJM dan mengirim hasil verifikasi...');
+          try {
+            const res = await apiCall('upload_sptjm', 'POST', { sptjmFile: sptjmPayload });
+            await refreshData(false);
+            showToast(res.message || 'SPTJM berhasil dikirim ke Dinas.', 'success');
+            render();
+          } catch (err) {
+            showToast(err.message, 'error');
+          } finally {
+            setLoading(false);
+          }
+        });
+      }
+    }
+
+    /**
+     * =========================================================================
+     * MAIN RENDER ENTRYPOINT
+     * =========================================================================
+     */
+    function render() {
+      const root = document.getElementById('app');
+      if (!root || !appState.initialized) return;
+
+      if (!appState.session.isAuthenticated) {
+        root.innerHTML = renderLoginView();
+      } else {
+        root.innerHTML = renderAuthenticatedApp();
+      }
+
+      bindEvents();
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initApp();
+    });
+  </script>
+</body>
+</html>
