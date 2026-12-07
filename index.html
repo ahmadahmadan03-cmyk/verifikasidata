@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sistem Verifikasi Data PTK Non-ASN</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -103,7 +104,7 @@
         activeTab: 'dashboard'
       },
       settings: {
-        dinasName: 'Dinas Pendidikan',
+        dinasName: 'Dinas Pendidikan Kabupaten Tangerang',
         announcement: 'Memuat pengumuman resmi...',
         deadline: '',
         updatedAt: '-'
@@ -410,10 +411,10 @@
 
     /**
      * =========================================================================
-     * CSV / EXCEL EXPORT & PARSING UTILITIES
+     * EXCEL (.XLSX) EXPORT, TEMPLATE & PARSING UTILITIES (SHEETJS)
      * =========================================================================
      */
-    function triggerDownloadFile(filename, content, mimeType = 'text/csv;charset=utf-8;') {
+    function triggerDownloadFile(filename, content, mimeType = 'text/plain;charset=utf-8;') {
       const BOM = '\uFEFF';
       const blob = new Blob([BOM + content], { type: mimeType });
       const url = URL.createObjectURL(blob);
@@ -426,12 +427,34 @@
       URL.revokeObjectURL(url);
     }
 
-    function csvEscape(val) {
-      const s = String(val ?? '');
-      if (s.includes(',') || s.includes('"') || s.includes('\n')) {
-        return `"${s.replace(/"/g, '""')}"`;
+    function downloadExcelWorkbook(filename, sheetName, aoaRows, colWidths = []) {
+      if (typeof XLSX === 'undefined') {
+        showToast('Library Excel sedang dimuat, silakan coba beberapa detik lagi.', 'error');
+        return;
       }
-      return s;
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet(aoaRows);
+
+      // Pastikan seluruh sel bertipe string agar NIK/NUPTK/NPSN tidak berubah ke format scientific notation
+      const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+      for (let R = range.s.r; R <= range.e.r; ++R) {
+        for (let C = range.s.c; C <= range.e.c; ++C) {
+          const addr = XLSX.utils.encode_cell({ r: R, c: C });
+          const cell = ws[addr];
+          if (cell && cell.v !== undefined && cell.v !== null) {
+            if (R === 0 || typeof cell.v === 'string') {
+              cell.t = 's';
+              cell.z = '@';
+            }
+          }
+        }
+      }
+
+      if (colWidths.length > 0) {
+        ws['!cols'] = colWidths.map((wch) => ({ wch }));
+      }
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      XLSX.writeFile(wb, filename);
     }
 
     function exportVerifiedPtkExcel(schoolFilter = 'ALL', statusFilter = 'ALL') {
@@ -463,7 +486,7 @@
         'Waktu Verifikasi Sekolah'
       ];
 
-      const csvLines = [headers.map(csvEscape).join(',')];
+      const aoa = [headers];
       rows.forEach((ptk, idx) => {
         const sch = getSchoolById(ptk.schoolId);
         const approvalLabel =
@@ -475,50 +498,61 @@
             ? 'Perlu Revisi'
             : 'Belum Dikirim ke Dinas';
 
-        csvLines.push(
-          [
-            idx + 1,
-            sch?.npsn || '-',
-            sch?.name || '-',
-            sch?.jenjang || '-',
-            `'${ptk.nik}`,
-            ptk.nuptk ? `'${ptk.nuptk}` : '-',
-            ptk.name,
-            ptk.position,
-            ptk.status,
-            ptk.notes || '-',
-            ptk.resignationLetter || '-',
-            approvalLabel,
-            ptk.updatedAt || '-'
-          ]
-            .map(csvEscape)
-            .join(',')
-        );
+        aoa.push([
+          idx + 1,
+          String(sch?.npsn || '-'),
+          String(sch?.name || '-'),
+          String(sch?.jenjang || '-'),
+          String(ptk.nik || '-'),
+          String(ptk.nuptk || '-'),
+          String(ptk.name || '-'),
+          String(ptk.position || '-'),
+          String(ptk.status || '-'),
+          String(ptk.notes || '-'),
+          String(ptk.resignationLetter || '-'),
+          approvalLabel,
+          String(ptk.updatedAt || '-')
+        ]);
       });
 
       const stamp = new Date().toISOString().slice(0, 10);
-      triggerDownloadFile(`Rekap_PTK_Non_ASN_Terverifikasi_${stamp}.csv`, csvLines.join('\n'));
-      showToast(`Berhasil mengunduh ${rows.length} data PTK Non-ASN terverifikasi.`, 'success');
+      downloadExcelWorkbook(
+        `Rekap_PTK_Non_ASN_Terverifikasi_${stamp}.xlsx`,
+        'Rekap PTK Terverifikasi',
+        aoa,
+        [6, 14, 30, 10, 20, 20, 30, 25, 20, 35, 28, 26, 24]
+      );
+      showToast(`Berhasil mengunduh file Excel (${rows.length} data PTK Non-ASN terverifikasi).`, 'success');
     }
 
     function downloadSchoolAccountTemplate() {
-      const template = [
-        ['NPSN', 'Nama Sekolah', 'Jenjang', 'Kecamatan', 'Kepala Sekolah', 'Username', 'Password'].map(csvEscape).join(','),
-        ['20604601', 'SDN 2 Jawilan', 'SD', 'Jawilan', 'H. Maman Suherman, S.Pd.', 'sdn2jawilan', 'Sekolah@2026'].map(csvEscape).join(','),
-        ['20604709', 'SMPN 1 Cikande', 'SMP', 'Cikande', 'Dra. Ratna Dewi, M.Pd.', 'smpn1cikande', 'Sekolah@2026'].map(csvEscape).join(',')
-      ].join('\n');
-      triggerDownloadFile('Template_Akun_Sekolah_PTK_Non_ASN.csv', template);
-      showToast('Template CSV akun sekolah berhasil diunduh.', 'info');
+      const aoa = [
+        ['NPSN', 'Nama Sekolah', 'Jenjang', 'Kecamatan', 'Kepala Sekolah', 'Username', 'Password'],
+        ['20604601', 'SDN 1 Tigaraksa', 'SD', 'Tigaraksa', 'H. Maman Suherman, S.Pd.', 'sdn1tigaraksa', 'Sekolah@2026'],
+        ['20604709', 'SMPN 1 Cikupa', 'SMP', 'Cikupa', 'Dra. Ratna Dewi, M.Pd.', 'smpn1cikupa', 'Sekolah@2026']
+      ];
+      downloadExcelWorkbook(
+        'Template_Akun_Sekolah_PTK_Non_ASN.xlsx',
+        'Akun Sekolah',
+        aoa,
+        [14, 30, 10, 20, 28, 20, 18]
+      );
+      showToast('Template Excel (.xlsx) akun sekolah berhasil diunduh.', 'info');
     }
 
     function downloadAllPtkTemplate() {
-      const template = [
-        ['NPSN', 'NIK', 'NUPTK', 'Nama PTK', 'Jabatan', 'Status Awal', 'Keterangan'].map(csvEscape).join(','),
-        ['20604601', '3604187001920004', '5821770671230012', 'Hendra Wijaya, S.Pd.', 'Guru Matematika', 'Aktif', 'Data impor dari Dinas'].map(csvEscape).join(','),
-        ['20604709', '3604126505940008', '7741772673130029', 'Intan Permatasari, S.Pd.', 'Guru Seni Budaya', 'Aktif', 'Data impor dari Dinas'].map(csvEscape).join(',')
-      ].join('\n');
-      triggerDownloadFile('Template_Import_Seluruh_PTK_Non_ASN.csv', template);
-      showToast('Template CSV impor seluruh PTK Non-ASN berhasil diunduh.', 'info');
+      const aoa = [
+        ['NPSN', 'NIK', 'NUPTK', 'Nama PTK', 'Jabatan', 'Status Awal', 'Keterangan'],
+        ['20604601', '3603187001920004', '5821770671230012', 'Hendra Wijaya, S.Pd.', 'Guru Matematika', 'Aktif', 'Data impor dari Dinas'],
+        ['20604709', '3603126505940008', '7741772673130029', 'Intan Permatasari, S.Pd.', 'Guru Seni Budaya', 'Aktif', 'Data impor dari Dinas']
+      ];
+      downloadExcelWorkbook(
+        'Template_Import_Seluruh_PTK_Non_ASN.xlsx',
+        'Data PTK Non-ASN',
+        aoa,
+        [14, 20, 20, 30, 25, 16, 30]
+      );
+      showToast('Template Excel (.xlsx) impor seluruh PTK Non-ASN berhasil diunduh.', 'info');
     }
 
     function downloadSptjmTemplateById(schoolId) {
@@ -618,6 +652,67 @@
         records.push(obj);
       }
       return records;
+    }
+
+    function rowsToCsvPreview(headers, records) {
+      const esc = (v) => {
+        const s = String(v ?? '');
+        return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      return [
+        headers.map(esc).join(','),
+        ...records.map((r) => headers.map((h) => esc(r[h.toLowerCase()] ?? '')).join(','))
+      ].join('\n');
+    }
+
+    function readSpreadsheetFile(file) {
+      return new Promise((resolve, reject) => {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+          if (typeof XLSX === 'undefined') {
+            reject(new Error('Library pembaca Excel belum siap. Muat ulang halaman dan coba lagi.'));
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            try {
+              const data = new Uint8Array(ev.target.result);
+              const wb = XLSX.read(data, { type: 'array' });
+              const firstSheet = wb.Sheets[wb.SheetNames[0]];
+              const aoa = XLSX.utils.sheet_to_json(firstSheet, { header: 1, raw: false, defval: '' });
+              const cleanRows = aoa.filter((r) => Array.isArray(r) && r.some((c) => String(c).trim() !== ''));
+              if (cleanRows.length < 2) {
+                reject(new Error('File Excel kosong atau hanya berisi header.'));
+                return;
+              }
+              const headers = cleanRows[0].map((h) => String(h).trim().toLowerCase());
+              const origHeaders = cleanRows[0].map((h) => String(h).trim());
+              const records = [];
+              for (let i = 1; i < cleanRows.length; i++) {
+                const cols = cleanRows[i];
+                const obj = {};
+                headers.forEach((h, idx) => {
+                  obj[h] = String(cols[idx] ?? '').trim().replace(/^'+/, '');
+                });
+                records.push(obj);
+              }
+              resolve({ records, previewText: rowsToCsvPreview(origHeaders, records) });
+            } catch (err) {
+              reject(new Error('Gagal membaca file Excel: ' + err.message));
+            }
+          };
+          reader.onerror = () => reject(new Error('Gagal membaca file Excel dari perangkat.'));
+          reader.readAsArrayBuffer(file);
+        } else {
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            const text = String(ev.target?.result || '');
+            resolve({ records: parseSimpleCsv(text), previewText: text });
+          };
+          reader.onerror = () => reject(new Error('Gagal membaca file dari perangkat.'));
+          reader.readAsText(file);
+        }
+      });
     }
 
     /**
@@ -1041,10 +1136,8 @@
           <!-- Top Info Bar -->
           <div class="max-w-6xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 text-white/90 text-xs sm:text-sm">
             <div class="flex items-center gap-2.5">
-              <div class="w-9 h-9 rounded-xl bg-teal-500/20 border border-teal-400/40 flex items-center justify-center text-teal-300 font-bold">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
-                </svg>
+              <div class="w-11 h-11 rounded-xl bg-white/95 border border-white/30 p-1 flex items-center justify-center shadow-sm shrink-0 overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/d/1GH2xri8fIpULlEyyLu7uljFCG1k4FID8" alt="Logo Dinas Pendidikan Kabupaten Tangerang" referrerpolicy="no-referrer" class="w-full h-full object-contain" />
               </div>
               <div>
                 <div class="font-bold tracking-tight text-white">${escapeHtml(appState.settings.dinasName)}</div>
@@ -1154,13 +1247,13 @@
               </form>
 
               <div class="mt-6 pt-4 border-t border-slate-100 text-xs text-slate-500 text-center">
-                Terhubung aman ke Database Turso &bull; Jika lupa password hubungi Admin Dinas.
+                Jika lupa password hubungi Admin Dinas.
               </div>
             </div>
           </div>
 
           <div class="text-center text-xs text-white/60">
-            &copy; 2026 Sistem Verifikasi Data PTK Non-ASN &bull; Layanan Administrasi Pendidikan Daerah
+            &copy; 2026 Sistem Verifikasi Data PTK Non-ASN &bull; PTKBS Dinas Pendidikan Kabupaten Tangerang
           </div>
         </div>
       `;
@@ -1250,8 +1343,8 @@
         <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 shadow-2xs">
           <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
             <div class="flex items-center gap-3 min-w-0">
-              <div class="w-10 h-10 rounded-xl ${isAdmin ? 'bg-dinas-900 text-white' : 'bg-teal-700 text-white'} flex items-center justify-center font-extrabold shrink-0 shadow-xs">
-                ${isAdmin ? 'DN' : 'SK'}
+              <div class="w-10 h-10 rounded-xl bg-white border border-slate-200 p-1 flex items-center justify-center shrink-0 shadow-2xs overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/d/1GH2xri8fIpULlEyyLu7uljFCG1k4FID8" alt="Logo Dinas Pendidikan Kabupaten Tangerang" referrerpolicy="no-referrer" class="w-full h-full object-contain" />
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-2">
@@ -1699,7 +1792,7 @@
             </form>
           </div>
 
-          <!-- 2. Membuat Akun Sekolah (Manual & Import CSV) -->
+          <!-- 2. Membuat Akun Sekolah (Manual & Import Excel) -->
           <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
             <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs flex flex-col justify-between">
               <div>
@@ -1758,21 +1851,21 @@
             <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs flex flex-col justify-between">
               <div>
                 <div class="flex items-center justify-between gap-2 mb-1">
-                  <h2 class="text-base font-bold text-slate-900">2B. Import Akun Sekolah (CSV)</h2>
+                  <h2 class="text-base font-bold text-slate-900">2B. Import Akun Sekolah (Excel)</h2>
                   <button type="button" onclick="downloadSchoolAccountTemplate()" class="text-xs font-semibold text-teal-700 hover:underline cursor-pointer">
-                    ⬇ Template CSV
+                    ⬇ Template Excel (.xlsx)
                   </button>
                 </div>
-                <p class="text-xs text-slate-500 mb-4">Simpan file Excel Anda sebagai <strong>CSV (Comma delimited)</strong>, unggah di sini, lalu klik Proses.</p>
+                <p class="text-xs text-slate-500 mb-4">Unggah file Excel <strong>(.xlsx / .xls)</strong> sesuai template di atas, lalu klik Proses.</p>
 
                 <form id="form-import-schools" class="space-y-3.5">
                   <div>
-                    <label for="file-import-schools" class="block text-xs font-semibold text-slate-700 mb-1">Pilih File CSV Akun Sekolah</label>
-                    <input type="file" id="file-import-schools" accept=".csv,.txt" class="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-dinas-900 file:text-white hover:file:bg-dinas-800 cursor-pointer" />
+                    <label for="file-import-schools" class="block text-xs font-semibold text-slate-700 mb-1">Pilih File Excel Akun Sekolah (.xlsx)</label>
+                    <input type="file" id="file-import-schools" accept=".xlsx,.xls,.csv" class="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-dinas-900 file:text-white hover:file:bg-dinas-800 cursor-pointer" />
                   </div>
 
                   <div>
-                    <label for="raw-import-schools" class="block text-xs font-semibold text-slate-700 mb-1">Data CSV / Pratinjau Import</label>
+                    <label for="raw-import-schools" class="block text-xs font-semibold text-slate-700 mb-1">Pratinjau Data Import Akun Sekolah</label>
                     <textarea id="raw-import-schools" rows="5" placeholder="NPSN,Nama Sekolah,Jenjang,Kecamatan,Kepala Sekolah,Username,Password" class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-dinas-800"></textarea>
                   </div>
 
@@ -1788,19 +1881,19 @@
           <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-1">
               <div>
-                <h2 class="text-base font-bold text-slate-900">3. Import Seluruh Data PTK Non-ASN Semua Sekolah (CSV)</h2>
+                <h2 class="text-base font-bold text-slate-900">3. Import Seluruh Data PTK Non-ASN Semua Sekolah (Excel)</h2>
                 <p class="text-xs text-slate-500">Impor data PTK Non-ASN lintas sekolah berdasarkan NPSN sekolah yang sudah terdaftar.</p>
               </div>
               <button type="button" onclick="downloadAllPtkTemplate()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition cursor-pointer shrink-0">
-                ⬇ Unduh Template PTK (.csv)
+                ⬇ Unduh Template PTK (.xlsx)
               </button>
             </div>
 
             <form id="form-import-all-ptk" class="mt-4 space-y-4">
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label for="file-import-ptk" class="block text-xs font-semibold text-slate-700 mb-1">Pilih File CSV Seluruh PTK Non-ASN</label>
-                  <input type="file" id="file-import-ptk" accept=".csv,.txt" class="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-teal-700 file:text-white hover:file:bg-teal-800 cursor-pointer" />
+                  <label for="file-import-ptk" class="block text-xs font-semibold text-slate-700 mb-1">Pilih File Excel Seluruh PTK Non-ASN (.xlsx)</label>
+                  <input type="file" id="file-import-ptk" accept=".xlsx,.xls,.csv" class="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-teal-700 file:text-white hover:file:bg-teal-800 cursor-pointer" />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 mb-1">Referensi NPSN Sekolah Terdaftar</label>
@@ -1811,7 +1904,7 @@
               </div>
 
               <div>
-                <label for="raw-import-ptk" class="block text-xs font-semibold text-slate-700 mb-1">Data Massal PTK Non-ASN (Format CSV: NPSN, NIK, NUPTK, Nama PTK, Jabatan, Status Awal, Keterangan)</label>
+                <label for="raw-import-ptk" class="block text-xs font-semibold text-slate-700 mb-1">Pratinjau Data Massal PTK Non-ASN (Kolom: NPSN, NIK, NUPTK, Nama PTK, Jabatan, Status Awal, Keterangan)</label>
                 <textarea id="raw-import-ptk" rows="5" placeholder="NPSN,NIK,NUPTK,Nama PTK,Jabatan,Status Awal,Keterangan" class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-700"></textarea>
               </div>
 
@@ -1917,7 +2010,7 @@
         <div class="space-y-6">
           <div>
             <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Download File Excel PTK Terverifikasi</h1>
-            <p class="text-sm text-slate-500">Unduh rekapitulasi data PTK Non-ASN yang telah diverifikasi sekolah dalam format Excel (.csv).</p>
+            <p class="text-sm text-slate-500">Unduh rekapitulasi data PTK Non-ASN yang telah diverifikasi sekolah dalam format Microsoft Excel (.xlsx).</p>
           </div>
 
           <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs space-y-5">
@@ -1947,7 +2040,7 @@
 
               <div>
                 <button type="button" onclick="exportVerifiedPtkExcel('${escapeHtml(schoolFilter)}', '${escapeHtml(statusFilter)}')" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-xs transition cursor-pointer">
-                  ⬇ Download File Excel (.csv) (${previewRows.length} Data)
+                  ⬇ Download File Excel (.xlsx) (${previewRows.length} Data)
                 </button>
               </div>
             </div>
@@ -2498,19 +2591,21 @@
         });
       }
 
-      // Import Schools CSV File Reader
+      // Import Schools Excel File Reader
       const fileImportSchools = document.getElementById('file-import-schools');
       const rawImportSchools = document.getElementById('raw-import-schools');
       if (fileImportSchools && rawImportSchools) {
-        fileImportSchools.addEventListener('change', () => {
+        fileImportSchools.addEventListener('change', async () => {
           const file = fileImportSchools.files?.[0];
           if (!file) return;
-          const reader = new FileReader();
-          reader.onload = (ev) => {
-            rawImportSchools.value = String(ev.target?.result || '');
-            showToast(`File "${file.name}" dimuat. Klik "Proses Import Akun Sekolah" untuk mengirim ke server.`, 'info');
-          };
-          reader.readAsText(file);
+          try {
+            const { records, previewText } = await readSpreadsheetFile(file);
+            rawImportSchools.value = previewText;
+            showToast(`File Excel "${file.name}" (${records.length} baris) dimuat. Klik "Proses Import Akun Sekolah" untuk mengirim ke server.`, 'info');
+          } catch (err) {
+            fileImportSchools.value = '';
+            showToast(err.message, 'error');
+          }
         });
       }
 
@@ -2522,7 +2617,7 @@
           const rawText = document.getElementById('raw-import-schools').value;
           const parsed = parseSimpleCsv(rawText);
           if (parsed.length === 0) {
-            showToast('Tidak ada baris CSV akun sekolah yang valid.', 'error');
+            showToast('Tidak ada baris data Excel akun sekolah yang valid.', 'error');
             return;
           }
 
@@ -2550,19 +2645,21 @@
         });
       }
 
-      // Import All PTK File Reader
+      // Import All PTK Excel File Reader
       const fileImportPtk = document.getElementById('file-import-ptk');
       const rawImportPtk = document.getElementById('raw-import-ptk');
       if (fileImportPtk && rawImportPtk) {
-        fileImportPtk.addEventListener('change', () => {
+        fileImportPtk.addEventListener('change', async () => {
           const file = fileImportPtk.files?.[0];
           if (!file) return;
-          const reader = new FileReader();
-          reader.onload = (ev) => {
-            rawImportPtk.value = String(ev.target?.result || '');
-            showToast(`File "${file.name}" dimuat. Klik "Proses Import Seluruh PTK Non-ASN" untuk mengirim ke server.`, 'info');
-          };
-          reader.readAsText(file);
+          try {
+            const { records, previewText } = await readSpreadsheetFile(file);
+            rawImportPtk.value = previewText;
+            showToast(`File Excel "${file.name}" (${records.length} baris) dimuat. Klik "Proses Import Seluruh PTK Non-ASN" untuk mengirim ke server.`, 'info');
+          } catch (err) {
+            fileImportPtk.value = '';
+            showToast(err.message, 'error');
+          }
         });
       }
 
@@ -2574,7 +2671,7 @@
           const rawText = document.getElementById('raw-import-ptk').value;
           const parsed = parseSimpleCsv(rawText);
           if (parsed.length === 0) {
-            showToast('Tidak ada baris CSV data PTK yang valid.', 'error');
+            showToast('Tidak ada baris data Excel PTK yang valid.', 'error');
             return;
           }
 
